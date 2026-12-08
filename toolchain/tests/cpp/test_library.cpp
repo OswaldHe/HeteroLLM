@@ -1,0 +1,207 @@
+// Kernel library: every registered pipeline gives the same output under the
+// host reference plan and under a heterogeneous plan with transfers, and each
+// pipeline's retrieval semantics hold.
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+#include "doctest.h"
+#include "dsa.h"
+#include "rag.h"
+#include "recurrent.h"
+#include "sparse_attention.h"
+
+using namespace heterollm;
+using namespace heterollm::lib;
+using runtime::Env;
+
+namespace {
+
+Env small_env(const std::string& name) {
+    if (name == "dsa") return {{"seq_len", 300}, {"batch", 2}};
+    if (name == "bm25_rag") return {{"num_docs", 200}};
+    if (name == "hmt") return {{"num_memories", 64}};
+    if (name == "engram") return {{"tokens", 16}};
+    return {{"seq_len", 1000}};
+}
+
+runtime::Params small_params(const std::string& name) {
+    runtime::Params p;
+    if (name == "dsa") p.num = {{"d_latent", 32}, {"d_index", 16}, {"index_heads", 4}, {"heads", 2}, {"top_k", 32}};
+    if (name == "hmt" || name == "engram") p.num = {{"d_model", 32}, {"d_key", 16}, {"rows_per_head", 101}};
+    if (name == "lserve" || name.rfind("seer", 0) == 0) p.num = {{"head_dim", 32}, {"d_gate", 16}, {"top_k", 8}, {"block_size", 32}};
+    return p;
+}
+
+/// Pipeline with example inputs, read_memory + forward under `plan`.
+Pipeline run(const std::string& name, const Plan* plan) {
+    runtime::register_library();
+    auto& e = runtime::Registry::get().at(name);
+    auto params = small_params(name);
+    Pipeline p = e.make(params);
+    e.example_inputs(p, small_env(name), 7, params);
+    if (plan) p.apply_plan(p.insert_transfers(*plan));
+    p.read_memory();
+    p.forward();
+    return p;
+}
+
+/// The paper's DSA-style placement by stage kind.
+Plan kind_plan(Pipeline& p) {
+    Plan plan;
+    for (auto& s : p.stages()) {
+        auto k = s->kind();
+        plan.stages[s->name()] = (k == StageKind::COMPUTE_REL || k == StageKind::RETRIEVAL) ? Location::DF : Location::DENSE;
+    }
+    for (auto& s : p.slots())
+        if (s.external() || s.is_output()) plan.data[s.name] = Location::DENSE;
+    return plan;
+}
+
+/// Raw bytes of every field of every output slot.
+std::vector<std::vector<uint8_t>> output_bytes(Pipeline& p) {
+    std::vector<std::vector<uint8_t>> out;
+    for (auto& s : p.slots()) {
+        if (!s.is_output()) continue;
+        for (size_t i = 0; i < s.data->num_fields(); ++i) {
+            out.emplace_back(s.data->field(i).bytes());
+            s.data->read_field_to_host(i, out.back().data());
+        }
+    }
+    return out;
+}
+
+template <typename T> std::vector<T> output_of(Pipeline& p) {
+    for (auto& s : p.slots())
+        if (s.is_output()) return static_cast<Data<T, DataRole::OUTPUT>&>(*s.data).to_vector();
+    return {};
+}
+
+}  // namespace
+
+TEST_CASE("library pipelines: heterogeneous plans reproduce the host reference") {
+    runtime::register_library();
+    for (const auto& name : runtime::Registry::get().names()) {
+        CAPTURE(name);
+        Pipeline ref = run(name, nullptr);
+        Pipeline probe = run(name, nullptr);
+        Plan plan = kind_plan(probe);
+        Pipeline het = run(name, &plan);
+        CHECK(!output_bytes(ref).empty());
+        CHECK(output_bytes(het) == output_bytes(ref));
+    }
+}
+
+TEST_CASE("dsa: lightning indexer scores and top-k selection") {
+    Pipeline p = run("dsa", nullptr);
+    auto& idx = p.get<lib::dsa::KeyIndex>();
+    auto& q = p.get<lib::dsa::Query>();
+    auto k = idx.to_vector();
+    auto qi = q.to_vector();
+    auto w = q.field_to_vector<float>(1);
+    auto score = p.get<lib::dsa::IndexScore>().to_vector();
+    auto ids = p.get<lib::dsa::TopKIds>().to_vector();
+    const size_t B = idx.dim(0), L = idx.dim(1), D = idx.dim(2), H = 4, K = ids.size() / B;
+    for (size_t b = 0; b < B; ++b) {
+        for (size_t l : {size_t{0}, L / 2, L - 1}) {
+            double s = 0;
+            for (size_t h = 0; h < H; ++h) {
+                long dot = 0;
+                for (size_t d = 0; d < D; ++d) dot += long(qi[(b * H + h) * D + d]) * k[(b * L + l) * D + d];
+                s += w[b * H + h] * double(std::max(dot, 0L));
+            }
+            CHECK(score[b * L + l] == doctest::Approx(s).epsilon(1e-5));
+        }
+        std::vector<size_t> order(L);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t c) { return score[b * L + a] > score[b * L + c]; });
+        for (size_t i = 0; i < K; ++i) CHECK(ids[b * K + i] == int(order[i]));
+    }
+}
+
+TEST_CASE("bm25_rag: scores match BM25 and the prompt concatenates retrieved documents") {
+    Pipeline p = run("bm25_rag", nullptr);
+    auto& c = p.get<lib::rag::Corpus>();
+    auto tok = c.to_vector();
+    auto off = c.field_to_vector<int64_t>(1);
+    auto q = p.get<lib::rag::QueryTokens>().to_vector();
+    auto score = p.get<lib::rag::DocScore>().to_vector();
+    const size_t N = off.size() - 1;
+    std::map<int, int> df;
+    for (size_t d = 0; d < N; ++d) {
+        std::set<int> seen(tok.begin() + off[d], tok.begin() + off[d + 1]);
+        for (int t : seen) df[t]++;
+    }
+    double avgdl = double(off[N]) / N;
+    for (size_t d : {size_t{0}, N / 3, N - 1}) {
+        double s = 0, dl = off[d + 1] - off[d];
+        for (int qt : q) {
+            double tf = std::count(tok.begin() + off[d], tok.begin() + off[d + 1], qt);
+            if (!tf) continue;
+            double idf = std::log(1 + (N - df[qt] + 0.5) / (df[qt] + 0.5));
+            s += idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * dl / avgdl));
+        }
+        CHECK(score[d] == doctest::Approx(s).epsilon(1e-4));
+    }
+    auto ids = p.get<lib::rag::DocIds>().to_vector();
+    auto prompt = output_of<int32_t>(p);
+    std::vector<int32_t> expect;
+    for (int d : ids) {
+        expect.insert(expect.end(), tok.begin() + off[d], tok.begin() + off[d + 1]);
+        expect.push_back(0);
+    }
+    expect.insert(expect.end(), q.begin(), q.end());
+    CHECK(prompt == expect);
+}
+
+TEST_CASE("seer_threshold selects exactly the blocks above the threshold") {
+    Pipeline p = run("seer_threshold", nullptr);
+    auto prob = p.get<lib::seer::BlockScore>().to_vector();
+    auto ids = p.get<BlockIds>().to_vector();
+    std::vector<int> expect;
+    for (size_t i = 0; i < prob.size(); ++i)
+        if (prob[i] >= 0.01f) expect.push_back(int(i));
+    CHECK(ids == expect);
+    CHECK(std::accumulate(prob.begin(), prob.end(), 0.0) == doctest::Approx(1.0));
+}
+
+TEST_CASE("lserve page scores upper-bound every token score in the page") {
+    Pipeline p = run("lserve", nullptr);
+    auto& kv = p.get<KVCache>();
+    auto k = kv.to_vector();
+    auto q = p.get<AttnQuery>().to_vector();
+    auto bound = p.get<lib::lserve::PageScore>().to_vector();
+    const size_t D = kv.head_dim(), page = 16;
+    for (size_t r = 0; r < kv.length(); r += 37) {
+        double s = 0;
+        for (size_t d = 0; d < D; ++d) s += q[d] * k[r * D + d];
+        CHECK(s <= bound[r / page] + 1e-4);
+    }
+}
+
+TEST_CASE("mode=memory: HMT recall and Engram gather") {
+    Pipeline h = run("hmt", nullptr);
+    auto prob = h.get<lib::hmt::MemoryAttention>().to_vector();
+    auto bank = h.get<lib::hmt::MemoryBank>().to_vector();
+    auto recalled = h.get<lib::hmt::RecalledMemory>().to_vector();
+    const size_t D = recalled.size();
+    for (size_t d = 0; d < D; d += 7) {
+        double s = 0;
+        for (size_t n = 0; n < prob.size(); ++n) s += prob[n] * bank[n * D + d];
+        CHECK(recalled[d] == doctest::Approx(s).epsilon(1e-4));
+    }
+    CHECK(output_of<float>(h).size() == (32 + 1) * D);  // [recalled; segment]
+
+    Pipeline e = run("engram", nullptr);
+    auto rows = e.get<lib::engram::NgramRows>().to_vector();
+    auto table = e.get<lib::engram::EngramTable>().to_vector();
+    auto emb = e.get<lib::engram::EngramEmbedding>().to_vector();
+    const size_t H = e.get<lib::engram::NgramRows>().dim(1), Dm = 32;
+    auto tok = e.get<lib::engram::TokenWindow>().to_vector();
+    CHECK(rows[3 * H + 1] == 101 + int64_t(lib::engram::ngram_hash(tok.data(), 3, 3, 1) % 103));  // head 1: trigram
+    for (size_t d = 0; d < Dm; d += 5) {
+        double s = 0;
+        for (size_t hh = 0; hh < H; ++hh) s += table[rows[2 * H + hh] * Dm + d];
+        CHECK(emb[2 * Dm + d] == doctest::Approx(s));
+    }
+}
