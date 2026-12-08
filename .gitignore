@@ -7,5 +7,6 @@
 */*/build
 */*/*.log
 .agents
-__pycache__toolchain/python/heterollm/_C*.so
+__pycache__
+toolchain/python/heterollm/_C*.so
 .pytest_cache

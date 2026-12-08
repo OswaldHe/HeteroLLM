@@ -1,0 +1,11 @@
+{
+ "name": "trn_sbuf",
+ "description": "Trainium NeuronCore: dense engines and GPSIMD share the SBUF",
+ "links": {
+  "dense->df": {
+   "gbps": 1000.0,
+   "latency_us": 1.0
+  }
+ },
+ "source": "assumed: on-chip SBUF hand-off, engine semaphore synchronization ~1 us"
+}
