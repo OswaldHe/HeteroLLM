@@ -30,7 +30,7 @@ TEST_BIN  := $(BUILD)/heterollm_tests
 PYEXT_SUFFIX = $(shell $(PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 PYEXT        = python/heterollm/_C$(PYEXT_SUFFIX)
 
-.PHONY: all lib python count test test-cpp test-python clean
+.PHONY: all lib python count examples test test-cpp test-python clean
 
 all: lib python count
 
@@ -60,6 +60,12 @@ $(HL_COUNT): tools/hl_count.cpp $(COUNT_OBJS) $(HEADERS)
 $(PYEXT): runtime/bindings/_C.cpp $(LIBA) $(HEADERS)
 	$(CXX) $(CXXFLAGS) -shared $(INC) $$($(PYTHON) -m pybind11 --includes) $< $(LIBA) -o $@
 
+# ---- examples -----------------------------------------------------------------
+examples: $(BUILD)/custom_mpp
+
+$(BUILD)/custom_mpp: examples/custom_mpp.cpp $(LIBA) $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(INC) $< $(LIBA) -o $@
+
 # ---- tests --------------------------------------------------------------------
 $(TEST_BIN): $(TEST_SRCS) $(LIBA) $(HEADERS)
 	$(CXX) $(CXXFLAGS) $(INC) -Ithird_party $(TEST_SRCS) $(LIBA) -o $@
@@ -73,4 +79,4 @@ test-python: $(PYEXT) $(HL_COUNT)
 	PYTHONPATH=$(CURDIR)/python HETEROLLM_HL_COUNT=$(CURDIR)/$(HL_COUNT) $(PYTHON) -m pytest -q tests/python
 
 clean:
-	rm -rf $(BUILD)/library $(BUILD)/count $(LIBA) $(HL_COUNT) $(TEST_BIN) python/heterollm/_C*.so
+	rm -rf $(BUILD)/library $(BUILD)/count $(LIBA) $(HL_COUNT) $(TEST_BIN) $(BUILD)/custom_mpp python/heterollm/_C*.so

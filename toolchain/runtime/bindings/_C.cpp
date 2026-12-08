@@ -122,7 +122,11 @@ PYBIND11_MODULE(_C, m) {
         try {
             if (p) std::rethrow_exception(p);
         } catch (const LocationError& e) {
+#if PYBIND11_VERSION_HEX >= 0x020C0000
+            py::set_error(loc_err, e.what());
+#else
             loc_err(e.what());
+#endif
         } catch (const TypeError& e) {
             PyErr_SetString(PyExc_TypeError, e.what());
         } catch (const FormatError& e) {

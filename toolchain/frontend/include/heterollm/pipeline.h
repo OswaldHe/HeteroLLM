@@ -494,7 +494,16 @@ private:
         }
         if (memory) built_ = true;
         st.total_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
-        st.transfers = rt.take_transfers();
+        // One record per slot transfer (data objects move field by field).
+        for (auto& t : rt.take_transfers()) {
+            if (!st.transfers.empty() && st.transfers.back().tag == t.tag && st.transfers.back().src == t.src &&
+                st.transfers.back().dst == t.dst) {
+                st.transfers.back().bytes += t.bytes;
+                st.transfers.back().us += t.us;
+            } else {
+                st.transfers.push_back(t);
+            }
+        }
         return st;
     }
 
