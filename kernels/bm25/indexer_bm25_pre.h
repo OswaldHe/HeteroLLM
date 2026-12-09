@@ -16,6 +16,8 @@
 // Unlike the manual kernel there is no df table, hence no token-id/lane
 // restriction: every posting of every document is scored. Each lane tests
 // query membership in its own 64-bit-wide copy of the 65536-bit query bitmap.
+// Top-k: every channel keeps its own sorted top-64 (one insertion per cycle),
+// merged into the global top-64 at the end (score, then lower slot, first).
 
 #include <tapa.h>
 #include <ap_int.h>
@@ -164,223 +166,83 @@ void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostrea
     }
 }
 
-void bm25p_merge(tapa::istreams<tapa::vec_t<float, 16>, BM25P_CHANNELS>& score_in,
-                 tapa::ostream<tapa::vec_t<float, 16>>& score_out) {
-    for (;;) {
-        for (int i = 0; i < BM25P_CHANNELS; i++) {
-#pragma HLS pipeline II=1
-            score_out.write(score_in[i].read());
-        }
+// Orderable key: higher score first, then lower document slot (0 = empty).
+inline ap_uint<64> bm25p_key(float score, int slot) {
+#pragma HLS inline
+    ap_uint<32> bits = tapa::bit_cast<ap_uint<32>>(score);
+    ap_uint<32> ord = bits[31] ? ap_uint<32>(~bits) : ap_uint<32>(bits | ap_uint<32>(0x80000000u));
+    return (ap_uint<64>(ord) << 32) | ap_uint<64>(ap_uint<32>(~ap_uint<32>(slot)));
+}
+
+// Sorted (descending) insertion into keys[BM25P_TOP_K]: all slots compare in
+// parallel and the ones below the insertion point shift down; one key per cycle.
+inline void bm25p_insert(ap_uint<64> keys[BM25P_TOP_K], ap_uint<64> key) {
+#pragma HLS inline
+    bool gt[BM25P_TOP_K];
+#pragma HLS array_partition variable=gt complete
+    for (int s = 0; s < BM25P_TOP_K; ++s) {
+#pragma HLS unroll
+        gt[s] = key > keys[s];
+    }
+    for (int s = BM25P_TOP_K - 1; s >= 0; --s) {
+#pragma HLS unroll
+        if (gt[s]) keys[s] = (s == 0 || !gt[s - 1]) ? key : keys[s - 1];
     }
 }
 
-// Top-k network and id write-back from the manual kernel (indexer_bm25.h).
-void bm25p_topk(
-    const int L,
-    const int NUM_QUERY,
-    tapa::istream<tapa::vec_t<float, 16>>& score_id_fifo,
-    tapa::ostream<tapa::vec_t<int, 16>>& topk_id_fifo
-) {
-  for(int q = 0; q < NUM_QUERY; q++){
-    ap_uint<64> topk_node[BM25P_TOP_K];
-    #pragma HLS array_partition variable=topk_node complete
-    int min_idx = 0;
-    float min_score = 1e15f;
-    for(int r = 0; r < (BM25P_TOP_K >> 4); r++){
-        #pragma HLS pipeline II=1
-        #pragma HLS dependence variable=min_score inter true
-        #pragma HLS dependence variable=min_idx inter true
-        auto score_id_pack = score_id_fifo.read();
-        for(int i = 0; i < 16; i++){
-            #pragma HLS unroll
-            int idx = r*16 + i;
-            ap_uint<64> score_id = ap_uint<64>((ap_uint<32>(idx), tapa::bit_cast<ap_uint<32>>(score_id_pack[i])));
-            topk_node[r*16+i] = score_id;
-        }
-        // find min in 16 values
-        // binary reduction
-        float min_score_r[8];
-        int min_idx_r[8];
-        #pragma HLS array_partition variable=min_score_r complete
-        #pragma HLS array_partition variable=min_idx_r complete
-        for(int i = 0; i < 8; i++){
-            #pragma HLS unroll
-            if(score_id_pack[i*2] < score_id_pack[i*2+1]) {
-                min_score_r[i] = score_id_pack[i*2];
-                min_idx_r[i] = i*2;
-            } else {
-                min_score_r[i] = score_id_pack[i*2+1];
-                min_idx_r[i] = i*2+1;
-            }  
-        }
-        float min_score_r_2[4];
-        int min_idx_r_2[4];
-        #pragma HLS array_partition variable=min_score_r_2 complete
-        #pragma HLS array_partition variable=min_idx_r_2 complete
-        for(int i = 0; i < 4; i++){
-            #pragma HLS unroll
-            if(min_score_r[i*2] < min_score_r[i*2+1]) {
-                min_score_r_2[i] = min_score_r[i*2];
-                min_idx_r_2[i] = min_idx_r[i*2];
-            } else {
-                min_score_r_2[i] = min_score_r[i*2+1];
-                min_idx_r_2[i] = min_idx_r[i*2+1];
-            }
-        }
+// One instance per channel: the channel's top-k over its 16 scores per
+// super-batch (16 insertions, fewer cycles than scoring the super-batch takes),
+// keyed by local slot 16 * sb + lane.
+void bm25p_local_topk(const int L, tapa::istream<tapa::vec_t<float, 16>>& score_in, tapa::ostream<ap_uint<64>>& cand_out) {
+    ap_uint<64> keys[BM25P_TOP_K];
+#pragma HLS array_partition variable=keys complete
+    for (int s = 0; s < BM25P_TOP_K; ++s) {
+#pragma HLS unroll
+        keys[s] = 0;
+    }
+    const int n = L / BM25P_SB * 16;
+    tapa::vec_t<float, 16> line;
+    for (int i = 0; i < n; ++i) {
+#pragma HLS pipeline II=1
+        if ((i & 15) == 0) line = score_in.read();
+        bm25p_insert(keys, bm25p_key(line[i & 15], i));
+    }
+    for (int s = 0; s < BM25P_TOP_K; ++s) {
+#pragma HLS pipeline II=1
+        cand_out.write(keys[s]);
+    }
+}
 
-        float min_score_r_3[2];
-        int min_idx_r_3[2];
-        #pragma HLS array_partition variable=min_score_r_3 complete
-        #pragma HLS array_partition variable=min_idx_r_3 complete
-        for(int i = 0; i < 2; i++){
-            #pragma HLS unroll
-            if(min_score_r_2[i*2] < min_score_r_2[i*2+1]) {
-                min_score_r_3[i] = min_score_r_2[i*2];
-                min_idx_r_3[i] = min_idx_r_2[i*2];
-            } else {
-                min_score_r_3[i] = min_score_r_2[i*2+1];
-                min_idx_r_3[i] = min_idx_r_2[i*2+1];
-            } 
-        }
-
-        float current_min_score = 0.0f;
-        int current_min_idx = 0;
-        if(min_score_r_3[0] < min_score_r_3[1]) {
-            current_min_score = min_score_r_3[0];
-            current_min_idx = min_idx_r_3[0];
-        } else {
-            current_min_score = min_score_r_3[1];
-            current_min_idx = min_idx_r_3[1];
-        }
-
-        if(min_score > current_min_score) {
-            min_score = current_min_score;
-            min_idx = r*16 + current_min_idx;
+// Global top-k over the channels' candidates: local slot l of channel c is
+// document slot (l / 16) * BM25P_SB + 16 c + l % 16. Ids best first, -1 if empty.
+void bm25p_merge_topk(tapa::istreams<ap_uint<64>, BM25P_CHANNELS>& cand_in,
+                      tapa::ostream<tapa::vec_t<int, 16>>& topk_id_fifo) {
+    ap_uint<64> keys[BM25P_TOP_K];
+#pragma HLS array_partition variable=keys complete
+    for (int s = 0; s < BM25P_TOP_K; ++s) {
+#pragma HLS unroll
+        keys[s] = 0;
+    }
+    for (int c = 0; c < BM25P_CHANNELS; ++c) {
+        for (int s = 0; s < BM25P_TOP_K; ++s) {
+#pragma HLS pipeline II=1
+            const ap_uint<64> local = cand_in[c].read();
+            const int l = int(ap_uint<32>(~ap_uint<32>(local(31, 0))));
+            const int slot = (l >> 4) * BM25P_SB + c * 16 + (l & 15);
+            const ap_uint<64> key = (ap_uint<64>(local(63, 32)) << 32) | ap_uint<64>(ap_uint<32>(~ap_uint<32>(slot)));
+            if (local != 0) bm25p_insert(keys, key);
         }
     }
-
-    const int remain_len = (L >> 4) - (BM25P_TOP_K >> 4);
-    
-    for(int r = 0; r < remain_len; r++){
-        auto score_id_pack = score_id_fifo.read();
-        bool fast_check = false;
-        for(int i = 0; i < 16; i++) {
-            #pragma HLS unroll
-            fast_check |= (score_id_pack[i] > min_score);
+    for (int r = 0; r < (BM25P_TOP_K >> 4); ++r) {
+#pragma HLS pipeline II=1
+        tapa::vec_t<int, 16> ids;
+        for (int j = 0; j < 16; ++j) {
+#pragma HLS unroll
+            const ap_uint<64> k = keys[r * 16 + j];
+            ids[j] = k == 0 ? -1 : int(ap_uint<32>(~ap_uint<32>(k(31, 0))));
         }
-
-        if(fast_check) {
-            for(int i = 0; i < 16; i++){
-                #pragma HLS pipeline off
-
-                if(score_id_pack[i] > min_score) {
-                    topk_node[min_idx] = ap_uint<64>((ap_uint<32>(r*16 + i + BM25P_TOP_K), tapa::bit_cast<ap_uint<32>>(score_id_pack[i])));
-                    // binary reduction parallel min search
-                    float min_score_b[64];
-                    #pragma HLS array_partition variable=min_score_b complete
-                    for(int i = 0; i < 64; i++){
-                        #pragma HLS unroll
-                        min_score_b[i] = tapa::bit_cast<float>(ap_uint<32>(topk_node[i](31, 0)));
-                    }
-
-                    float min_score_r[32];
-                    int min_idx_r[32];
-                    #pragma HLS array_partition variable=min_score_r complete
-                    #pragma HLS array_partition variable=min_idx_r complete
-                    for(int i = 0; i < 32; i++){
-                        #pragma HLS unroll
-                        if(min_score_b[i*2] < min_score_b[i*2+1]) {
-                            min_score_r[i] = min_score_b[i*2];
-                            min_idx_r[i] = i*2;
-                        } else {
-                            min_score_r[i] = min_score_b[i*2+1];
-                            min_idx_r[i] = i*2+1;
-                        }
-                    }
-
-                    float min_score_r_2[16];
-                    int min_idx_r_2[16];
-                    #pragma HLS array_partition variable=min_score_r_2 complete
-                    #pragma HLS array_partition variable=min_idx_r_2 complete
-                    for(int i = 0; i < 16; i++){
-                        #pragma HLS unroll
-                        if(min_score_r[i*2] < min_score_r[i*2+1]) {
-                            min_score_r_2[i] = min_score_r[i*2];
-                            min_idx_r_2[i] = min_idx_r[i*2];
-                        } else {
-                            min_score_r_2[i] = min_score_r[i*2+1];
-                            min_idx_r_2[i] = min_idx_r[i*2+1];
-                        }
-                    }
-
-                    float min_score_r_3[8];
-                    int min_idx_r_3[8];
-                    #pragma HLS array_partition variable=min_score_r_3 complete
-                    #pragma HLS array_partition variable=min_idx_r_3 complete
-                    for(int i = 0; i < 8; i++){
-                        #pragma HLS unroll
-                        if(min_score_r_2[i*2] < min_score_r_2[i*2+1]) {
-                            min_score_r_3[i] = min_score_r_2[i*2];
-                            min_idx_r_3[i] = min_idx_r_2[i*2];
-                        } else {
-                            min_score_r_3[i] = min_score_r_2[i*2+1];
-                            min_idx_r_3[i] = min_idx_r_2[i*2+1];
-                        }
-                    }
-
-                    float min_score_r_4[4];
-                    int min_idx_r_4[4];
-                    #pragma HLS array_partition variable=min_score_r_4 complete
-                    #pragma HLS array_partition variable=min_idx_r_4 complete
-                    for(int i = 0; i < 4; i++){
-                        #pragma HLS unroll
-                        if(min_score_r_3[i*2] < min_score_r_3[i*2+1]) {
-                            min_score_r_4[i] = min_score_r_3[i*2];
-                            min_idx_r_4[i] = min_idx_r_3[i*2];
-                        } else {
-                            min_score_r_4[i] = min_score_r_3[i*2+1];
-                            min_idx_r_4[i] = min_idx_r_3[i*2+1];
-                        }
-                    }
-
-                    float min_score_r_5[2];
-                    int min_idx_r_5[2];
-                    #pragma HLS array_partition variable=min_score_r_5 complete
-                    #pragma HLS array_partition variable=min_idx_r_5 complete
-                    for(int i = 0; i < 2; i++){
-                        #pragma HLS unroll
-                        if(min_score_r_4[i*2] < min_score_r_4[i*2+1]) {
-                            min_score_r_5[i] = min_score_r_4[i*2];
-                            min_idx_r_5[i] = min_idx_r_4[i*2];
-                        } else {
-                            min_score_r_5[i] = min_score_r_4[i*2+1];
-                            min_idx_r_5[i] = min_idx_r_4[i*2+1];
-                        }
-                    }
-
-                    if(min_score_r_5[0] < min_score_r_5[1]) {
-                        min_score = min_score_r_5[0];
-                        min_idx = min_idx_r_5[0];
-                    } else {
-                        min_score = min_score_r_5[1];
-                        min_idx = min_idx_r_5[1];
-                    }
-                }
-            }
-        }
+        topk_id_fifo.write(ids);
     }
-
-    //write out topk ids
-    for(int i = 0; i < (BM25P_TOP_K >> 4); i++){
-        #pragma HLS pipeline II=1
-        tapa::vec_t<int, 16> topk_id_pack;
-        for(int j = 0; j < 16; j++){
-            #pragma HLS unroll
-            topk_id_pack[j] = ap_int<32>(topk_node[i*16+j](63, 32)).to_int();
-        }
-        topk_id_fifo.write(topk_id_pack);
-    }
-  } // end query loop
 }
 
 void bm25p_write_id(
@@ -413,7 +275,7 @@ void bm25_pre_top(const int L, const int L_doc_total, tapa::mmap<ap_uint<512>> q
     tapa::streams<int, BM25P_CHANNELS + 1> inst_fifo("inst_fifo");
     tapa::streams<tapa::vec_t<ap_uint<32>, 16>, BM25P_CHANNELS> doc_fifo("doc_fifo");
     tapa::streams<tapa::vec_t<float, 16>, BM25P_CHANNELS, 4> score_fifo("score_fifo");
-    tapa::stream<tapa::vec_t<float, 16>> score_merged("score_merged");
+    tapa::streams<ap_uint<64>, BM25P_CHANNELS, BM25P_TOP_K> cand_fifo("cand_fifo");
     tapa::stream<tapa::vec_t<int, 16>> topk_id_fifo("topk_id_fifo");
 
     tapa::task()
@@ -423,8 +285,8 @@ void bm25_pre_top(const int L, const int L_doc_total, tapa::mmap<ap_uint<512>> q
         .invoke<tapa::join, BM25P_CHANNELS>(bm25p_core, L, query_fifo, query_fifo, inst_fifo, inst_fifo, doc_fifo, score_fifo)
         .invoke<tapa::detach>(bm25p_drain_bitmap, query_fifo)
         .invoke<tapa::detach>(bm25p_drain_int, inst_fifo)
-        .invoke<tapa::detach>(bm25p_merge, score_fifo, score_merged)
-        .invoke<tapa::join>(bm25p_topk, L, 1, score_merged, topk_id_fifo)
+        .invoke<tapa::join, BM25P_CHANNELS>(bm25p_local_topk, L, score_fifo, cand_fifo)
+        .invoke<tapa::join>(bm25p_merge_topk, cand_fifo, topk_id_fifo)
         .invoke<tapa::join>(bm25p_write_id, 1, topk_id_mem, topk_id_fifo);
 }
 
