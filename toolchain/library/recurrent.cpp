@@ -372,6 +372,8 @@ Pipeline make_deepseek(const runtime::Params& p) {
         throw NotImplementedError("engram: indexer=fpga needs a build with TAPA=1");
 #endif
     }
+    if (p.gets("indexer", "separate") == "fused")  // hashing + gather/projection fused, as on the U55C
+        return compose_pipe(std::make_shared<LayoutBuilder16>(), fuse(hash, proj, "compute_rel+retrieval"), apply);
     return compose_pipe(std::make_shared<LayoutBuilder16>(), hash, proj, apply);
 }
 

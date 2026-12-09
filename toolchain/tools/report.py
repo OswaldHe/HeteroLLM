@@ -52,7 +52,7 @@ WORKLOADS = {
                     [2000, 4000, 8000], "decode", _files("bm25_rerank")),
     "hmt": ("hmt", "d_model=4096,d_key=128,segment_len=512,indexer=fused", "num_memories", [1024, 8192, 65536],
             [256, 512, 1024], "all", _files("hmt")),
-    "engram": ("engram", "variant=deepseek", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),
+    "engram": ("engram", "variant=deepseek,indexer=fused", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),
     "moe": ("moe", "resident=32", "tokens", [1, 16, 128, 512], [1, 2, 4], "all", _files("moe")),
 }
 
