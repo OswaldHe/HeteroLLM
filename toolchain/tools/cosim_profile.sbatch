@@ -2,7 +2,7 @@
 # FPGA latency estimates without a board: each DF wrapper is profiled against
 # its kernel's .xo in RTL co-simulation; the stage time is the simulated kernel
 # time plus the launch overhead plus the wrapper's host work (heterollm::SimClock).
-# Small sizes only; the explorer extrapolates along the size axis.
+# Sizes up to what xsim runs in minutes per call; the explorer extrapolates along the size axis.
 # Output: python/heterollm/profiles/measured/<workload>.u55c_cosim.json. Submit from the repo root:
 #   sbatch --export=ALL,WORKLOADS="dsa seer_topk" toolchain/tools/cosim_profile.sbatch
 #SBATCH -J hl-cosim
@@ -37,15 +37,15 @@ run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
 }
 for W in $WORKLOADS; do
   case $W in
-    dsa)            run dsa dsa dsa_indexer/dsa_hl.xo d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,indexer=fpga seq_len=4096,8192,16384 "" --env batch=1 ;;
-    lserve)         run lserve lserve lserve/lserve_bound_top.xo head_dim=128,page_size=16,top_k=64,indexer=fpga seq_len=4096,8192,16384 ;;
+    dsa)            run dsa dsa dsa_indexer/dsa_hl.xo d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,indexer=fpga seq_len=8192,16384,32768 "" --env batch=1 ;;
+    lserve)         run lserve lserve lserve/lserve_bound_top.xo head_dim=128,page_size=16,top_k=64,indexer=fpga seq_len=16384,65536,262144,1048576 ;;
     lserve_maxdot)  run lserve_maxdot lserve lserve/lserve-long.xo head_dim=128,top_k=64,variant=maxdot,indexer=fpga seq_len=4096,8192,16384 ;;
-    seer_topk)      run seer_topk seer_topk seerattention/seer-topk.xo head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fpga seq_len=16384,65536,131072 ;;
-    seer_threshold) run seer_threshold seer_threshold seerattention/seer_threshold_top.xo head_dim=128,d_gate=128,block_size=64,variant=int,indexer=fpga seq_len=16384,65536,131072 ;;
-    bm25_rag)       run bm25_rag bm25_rag bm25/bm25_pre_top.xo top_k=16,indexer=fpga num_docs=2000,4000,8000 ;;
+    seer_topk)      run seer_topk seer_topk seerattention/seer-topk.xo head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fpga seq_len=16384,65536,262144 ;;
+    seer_threshold) run seer_threshold seer_threshold seerattention/seer_threshold_top.xo head_dim=128,d_gate=128,block_size=64,variant=int,indexer=fpga seq_len=16384,65536,262144 ;;
+    bm25_rag)       run bm25_rag bm25_rag bm25/bm25_pre_top.xo top_k=16,indexer=fpga num_docs=25000,100000,400000 ;;
     bm25_manual)    run bm25_manual bm25_rag bm25/bm25-manual.xo top_k=16,variant=manual,indexer=fpga num_docs=2000,4000,8000 ;;
-    hmt)            run hmt hmt hmt/hmt.xo d_model=4096,d_key=128,segment_len=512,indexer=fpga num_memories=256,512,1024 ;;
-    engram)         run engram engram deepseek_engram/engram.xo variant=deepseek,indexer=fpga tokens=2,4,8 ;;
+    hmt)            run hmt hmt hmt/hmt.xo d_model=4096,d_key=128,segment_len=512,indexer=fpga num_memories=1024,4096,8192 ;;
+    engram)         run engram engram deepseek_engram/engram.xo variant=deepseek,indexer=fpga tokens=4,8,16 ;;
     moe)            run moe moe moe/moe.xo resident=4,route_to_resident=1,indexer=fpga tokens=1,2 "map:prepare_mem=host,compute_rel+retrieval+apply_mem=df" ;;
     *) echo "unknown workload $W" ;;
   esac

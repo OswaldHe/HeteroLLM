@@ -107,7 +107,10 @@ class ProfileDB:
         hi = min([p for p in same if p[0] >= x], default=same[-1], key=lambda p: p[0])
         if lo[0] == hi[0]:
             lo, hi = (same[-2], same[-1]) if x > same[-1][0] else (same[0], same[1])
-        return max(0.0, lo[1] + (hi[1] - lo[1]) * (x - lo[0]) / (hi[0] - lo[0]))
+        slope = (hi[1] - lo[1]) / (hi[0] - lo[0])
+        if not same[0][0] <= x <= same[-1][0]:
+            slope = max(slope, 0.0)  # outside the measured sizes latency does not fall with size
+        return max(0.0, lo[1] + slope * (x - lo[0]))
 
     def to_json(self) -> list:
         return [{"stage": s, "location": l, "env": e, "seconds": v} for (s, l), pts in self.data.items() for e, v in pts]
