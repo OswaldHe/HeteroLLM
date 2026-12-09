@@ -86,6 +86,14 @@ public:
     S1& first() { return *first_; }
     S2& second() { return *second_; }
 
+    uint64_t input_fields(const std::type_index& t) const override {
+        uint64_t m = 0;
+        for (const BaseStage* st : {static_cast<const BaseStage*>(first_.get()), static_cast<const BaseStage*>(second_.get())})
+            for (auto& sp : st->input_specs())
+                if (sp.type == t) m |= st->input_fields(t);
+        return m ? m : ~uint64_t(0);
+    }
+
 protected:
     void run_ref_kernel(const Ins&... ins, Outs&... outs) override { sequential_(ins..., outs...); }
     void run_dense_kernel(const Ins&... ins, Outs&... outs) override { sequential_(ins..., outs...); }

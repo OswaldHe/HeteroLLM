@@ -366,6 +366,9 @@ public:
             sl["producer"] = s.external() ? json(nullptr) : json(stages_[s.producer]->name());
             sl["consumers"] = json::array();
             for (int c : s.consumers) sl["consumers"].push_back(stages_[c]->name());
+            sl["consumer_bytes"] = json::object();  // bytes of the fields each consumer reads
+            for (int c : s.consumers)
+                sl["consumer_bytes"][stages_[c]->name()] = s.data->bytes_of(stages_[c]->input_fields(std::type_index(typeid(*s.data))));
             j["slots"].push_back(sl);
         }
         return j;
@@ -458,15 +461,25 @@ private:
         Location home = plan_.data.at(s.name);
         if (!s.data->resident_on(home)) s.data->copy(res.front(), home, "load:" + s.name);
         CommOp op = plan_.comm.count(s.name) ? plan_.comm.at(s.name) : CommOp{};
-        if (op.kind != CommKind::NONE && !s.data->resident_on(op.to)) s.data->copy(home, op.to, s.name);
+        if (op.kind != CommKind::NONE && !s.data->resident_on(op.to))
+            s.data->copy(home, op.to, s.name, fields_on_(s, op.to));
         s.data->ensure_residency(want);
+    }
+
+    /// Fields of slot s that its consumers placed on l read (all if none is there).
+    uint64_t fields_on_(const Slot& s, Location l) const {
+        uint64_t m = 0;
+        const std::type_index t(typeid(*s.data));
+        for (int c : s.consumers)
+            if (stages_[c]->device() == l) m |= stages_[c]->input_fields(t);
+        return m ? m : ~uint64_t(0);
     }
 
     void apply_comm_(Slot& s) {
         CommOp op = plan_.comm.count(s.name) ? plan_.comm.at(s.name) : CommOp{};
         Location src = stages_[s.producer]->device();
         if (op.kind == CommKind::MOVE) s.data->move(src, op.to, s.name);
-        else if (op.kind == CommKind::COPY) s.data->copy(src, op.to, s.name);
+        else if (op.kind == CommKind::COPY) s.data->copy(src, op.to, s.name, fields_on_(s, op.to));
     }
 
     RunStats run_phase_(bool memory) {

@@ -173,8 +173,18 @@ public:
         release(src);
         home_ = dst;
     }
-    /// DT.copy(src, dst): replicate the data, keeping the source copy.
-    void copy(Location src, Location dst, const std::string& tag = "") { transfer_(src, dst, tag); }
+    /// DT.copy(src, dst): replicate the data, keeping the source copy. With `fields`,
+    /// only those fields (bit i = field i) are replicated; the others hold no buffer on dst.
+    void copy(Location src, Location dst, const std::string& tag = "", uint64_t fields = ~uint64_t(0)) {
+        transfer_(src, dst, tag, fields);
+    }
+    /// Bytes of the fields in `mask`.
+    size_t bytes_of(uint64_t mask) const {
+        size_t b = 0;
+        for (size_t i = 0; i < fields_.size(); ++i)
+            if (i >= 64 || ((mask >> i) & 1u)) b += fields_[i].bytes();
+        return b;
+    }
 
     /// Drop the copy on `l`. Large buffers are freed; buffers up to kSpareBytes
     /// stay allocated as the location's spare, so data that moves between devices
@@ -288,14 +298,20 @@ private:
         throw LocationError(type_name() + " holds no data");
     }
 
-    void transfer_(Location src, Location dst, const std::string& tag) {
+    void transfer_(Location src, Location dst, const std::string& tag, uint64_t fields = ~uint64_t(0)) {
         if (src == dst) throw LocationError("move/copy of " + type_name() + " from " + to_string(src) + " to itself");
         if (!resident_on(src))
             throw LocationError("cannot transfer " + type_name() + " from " + to_string(src) + ": resident on " +
                                 to_string(residency()));
         auto& rt = UnifiedRuntime::get();
-        for (auto& f : fields_) {
+        for (size_t i = 0; i < fields_.size(); ++i) {
+            auto& f = fields_[i];
             auto& d = f.replicas[static_cast<size_t>(dst)];
+            if (i < 64 && !((fields >> i) & 1u)) {  // not needed on dst: no (stale) copy there
+                if (d && d->bytes() <= kSpareBytes) f.spares[static_cast<size_t>(dst)] = std::move(d);
+                d.reset();
+                continue;
+            }
             if (!f.bytes()) { d.reset(); continue; }
             if (!d || d->bytes() != f.bytes()) d = acquire_(f, dst);
             rt.transfer(*f.replicas[static_cast<size_t>(src)], *d, f.bytes(), tag);

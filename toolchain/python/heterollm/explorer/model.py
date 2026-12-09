@@ -198,6 +198,12 @@ class CostModel:
                 continue
             src = self.graph.source(plan, slot)
             nbytes = self.slot_bytes(slot)
+            info = self.graph.slots[slot]
+            if op.get("op") == "copy" and info.consumer_fraction:  # only the fields read there move
+                there = [info.consumer_fraction.get(c, 1.0) for c in info.consumers
+                         if plan["stages"].get(c) == op["to"]]
+                if there:
+                    nbytes *= min(1.0, max(there))
             t = self.system.interconnect.time(src, op["to"], nbytes)
             est.transfers.append((slot, src, op["to"], nbytes, t))
             est.total_s += t

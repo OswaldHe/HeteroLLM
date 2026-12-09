@@ -49,7 +49,10 @@ private:
 /// LServe page bound sum_d max(q_d min_d, q_d max_d) on int16 data (exact int64), as float.
 class MinMaxScore : public ComputeRel<PageMinMax, AttnQuery, PageScore> {
 public:
-    MinMaxScore() { HETEROLLM_NATIVE_DENSE(); }
+    MinMaxScore() {  // the int16 query (field 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<AttnQuery>(2);
+    }
 
 protected:
     void run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, PageScore& s) override;
@@ -88,7 +91,10 @@ private:
 class PageMaxDot : public ComputeRel<PageKeys, AttnQuery, PageScore> {
 public:
     static constexpr size_t kPage = 8;
-    PageMaxDot() { HETEROLLM_NATIVE_DENSE(); }
+    PageMaxDot() {  // the int16 query (field 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<AttnQuery>(2);
+    }
 
 protected:
     void run_ref_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) override;
@@ -158,7 +164,10 @@ private:
 
 class GateScore : public ComputeRel<GateKeys, SeerQuery, BlockScore> {
 public:
-    GateScore() { HETEROLLM_NATIVE_DENSE(); }
+    GateScore() {  // the gate query (field 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<SeerQuery>(2);
+    }
 
 protected:
     void run_ref_kernel(const GateKeys& g, const SeerQuery& q, BlockScore& s) override;
@@ -169,7 +178,10 @@ protected:
 
 class BlockAttention : public ApplyMem<KVCache, BlockIds, NoData, SeerQuery, SeerOutput, RetMode::INDEX> {
 public:
-    explicit BlockAttention(size_t block) : block_(block) { HETEROLLM_NATIVE_DENSE(); }
+    explicit BlockAttention(size_t block) : block_(block) {  // the attention query (field 0)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<SeerQuery>(1);
+    }
 
 protected:
     void run_ref_kernel(const KVCache& kv, const BlockIds& ids, const SeerQuery& q, SeerOutput& out) override;
@@ -218,7 +230,10 @@ private:
 /// Raw int16 dot product of q_gate_index with every gate key (exact; as float).
 class GateIntScore : public ComputeRel<GateKeys16, SeerQuery, BlockScore> {
 public:
-    GateIntScore() { HETEROLLM_NATIVE_DENSE(); }
+    GateIntScore() {  // the int16 gate query (field 2)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<SeerQuery>(4);
+    }
 
 protected:
     void run_ref_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) override;

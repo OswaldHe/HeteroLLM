@@ -13,7 +13,7 @@ checking satisfies the location constraints of Eq. 3.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 
@@ -34,6 +34,8 @@ class SlotInfo:
     persistent: bool
     producer: Optional[str]
     consumers: List[str]
+    # Fraction of the slot's bytes each consumer reads (the runtime moves only those fields).
+    consumer_fraction: Dict[str, float] = field(default_factory=dict)
 
     @property
     def is_output(self) -> bool:
@@ -47,7 +49,9 @@ class Graph:
         self.stage_info = {s["name"]: s for s in describe["stages"]}
         self.slots: Dict[str, SlotInfo] = {
             s["name"]: SlotInfo(s["name"], s["role"], s["type"], s["external"], s["persistent"], s["producer"],
-                                list(s["consumers"]))
+                                list(s["consumers"]),
+                                {c: (b / s["bytes"] if s.get("bytes") else 1.0)
+                                 for c, b in s.get("consumer_bytes", {}).items()})
             for s in describe["slots"]}
 
     def phase(self, stage: str) -> str:

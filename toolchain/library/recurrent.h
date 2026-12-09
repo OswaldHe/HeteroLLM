@@ -76,7 +76,10 @@ private:
 
 class CrossAttention : public ComputeRel<MemoryKeys, SegmentQuery, MemoryAttention> {
 public:
-    CrossAttention() { HETEROLLM_NATIVE_DENSE(); }
+    CrossAttention() {  // reads the projected query (field 0), not the segment embeddings
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<SegmentQuery>(1);
+    }
 
 protected:
     void run_ref_kernel(const MemoryKeys& k, const SegmentQuery& q, MemoryAttention& s) override;
@@ -98,7 +101,10 @@ protected:
 
 class PrependMemory : public ApplyMem<NoData, NoData, RecalledMemory, SegmentQuery, AugmentedSegment, RetMode::MEMORY> {
 public:
-    PrependMemory() { HETEROLLM_NATIVE_DENSE(); }
+    PrependMemory() {  // reads the segment embeddings (field 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<SegmentQuery>(2);
+    }
 
 protected:
     void run_ref_kernel(const RecalledMemory& r, const SegmentQuery& q, AugmentedSegment& out) override;

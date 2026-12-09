@@ -1,0 +1,37 @@
+{
+ "pipeline": "hmt",
+ "system": "emulated+u55c",
+ "params": {
+  "d_model": 4096,
+  "d_key": 128,
+  "segment_len": 512,
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 64
+   },
+   "seconds": 5.228200001192092e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 128
+   },
+   "seconds": 5.628600005722046e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 256
+   },
+   "seconds": 7.151799999523163e-05
+  }
+ ],
+ "energy": []
+}

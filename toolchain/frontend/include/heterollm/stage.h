@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -90,6 +91,13 @@ public:
     }
     bool has_native(Location l) const { return l == Location::HOST || (native_ & loc_bit(l)); }
 
+    /// Fields of an input of type `t` that this stage reads (bit i = field i; all by
+    /// default). The runtime moves only these fields to the stage's device, e.g. the
+    /// projected query of an HMT segment but not the segment's embeddings.
+    virtual uint64_t input_fields(const std::type_index& t) const {
+        auto it = input_fields_.find(t);
+        return it == input_fields_.end() ? ~uint64_t(0) : it->second;
+    }
     virtual std::vector<SlotSpec> input_specs() const = 0;
     virtual std::vector<SlotSpec> output_specs() const = 0;
     /// Type-erased execution used by Pipeline; argument types are guaranteed by compose_pipe.
@@ -105,6 +113,9 @@ protected:
     void declare_native(std::initializer_list<Location> locs) {
         for (Location l : locs) native_ |= loc_bit(l);
     }
+    /// Every kernel of this stage reads only the fields in `mask` of its input of type T.
+    template <typename T> void declare_input_fields(uint64_t mask) { input_fields_[std::type_index(typeid(T))] = mask; }
+
     /// Location of the kernel invocation in progress (use it to access data: x.data(here())).
     Location here() const { return here_; }
 
@@ -112,6 +123,7 @@ protected:
     double last_us_ = 0.0;
 
 private:
+    std::map<std::type_index, uint64_t> input_fields_;
     std::string name_;
     Location device_ = Location::HOST;
     uint8_t native_ = 0;
