@@ -3,6 +3,7 @@
 # cosim of the .xo against the framework's functional definition (tests/hw),
 # then v++ link -> .xclbin. Submit from the repo root:
 #   sbatch --export=ALL,KERNEL=bm25-pre      toolchain/tools/fpga_flow.sbatch
+# Large kernels need more memory for synthesis (Engram: --mem=96G); LINK_ONLY=1 skips HLS and the tests.
 #   sbatch --export=ALL,KERNEL=lserve-bound  toolchain/tools/fpga_flow.sbatch
 #   sbatch --export=ALL,KERNEL=seer-thr     toolchain/tools/fpga_flow.sbatch
 # Only c01, c02 and c05 have /opt/xilinx/platforms (tapa looks up the platform there) and XRT.
@@ -37,6 +38,7 @@ case "$KERNEL" in
   engram)   XO=deepseek_engram/engram.xo;     ENV=HETEROLLM_ENGRAM_BITSTREAM; TC="hw: the U55C DeepSeek Engram*" ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
+if [ -z "$LINK_ONLY" ]; then  # LINK_ONLY=1: the .xo is built and tested; only v++ link
 cd "$ROOT/kernels" && make hls-u55c-$KERNEL
 date
 # The cosim test is built from a snapshot of HEAD (a detached worktree in node-local
@@ -46,6 +48,7 @@ git -C "$ROOT" worktree add --detach "$WT" HEAD
 cd "$WT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
 env $ENV="$ROOT/kernels/$XO" ./build-tapa/heterollm_tests -tc="$TC" || echo "COSIM FAILED"
 git -C "$ROOT" worktree remove --force "$WT"
+fi
 date
 cd "$ROOT/kernels" && make xclbin-u55c-$KERNEL
 date
