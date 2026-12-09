@@ -221,8 +221,11 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
 #pragma HLS pipeline II=1
 #pragma HLS dependence variable=ids_buf inter false
         bool take[DSA_SLANES];
+        ap_uint<5> rank[DSA_SLANES];  // taken lanes before lane j in this line
 #pragma HLS array_partition variable=take complete
+#pragma HLS array_partition variable=rank complete
         int eq_seen = n_eq;
+        ap_uint<5> cnt = 0;
         for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
             const ap_uint<32> k = keys[i][j];
@@ -230,15 +233,28 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
             const bool eq = valid && k == prefix;
             take[j] = (valid && k > prefix) || (eq && eq_seen < need);
             eq_seen += eq ? 1 : 0;
+            rank[j] = cnt;
+            cnt += take[j] ? 1 : 0;
         }
         n_eq = eq_seen;
-        int pos = n_out;
-        for (int j = 0; j < DSA_SLANES; ++j) {
+        // Taken ids go to consecutive positions, which fall in distinct banks: bank b
+        // receives the taken lane of rank (b - n_out) mod 16, one static write per bank.
+        for (int b = 0; b < DSA_SLANES; ++b) {
 #pragma HLS unroll
-            if (take[j] && pos < DSA_TOP_K) ids_buf[pos % DSA_SLANES][pos / DSA_SLANES] = i * DSA_SLANES + j;
-            pos += take[j] ? 1 : 0;
+            const ap_uint<4> o = ap_uint<4>(b - n_out);
+            const int pos = n_out + o;
+            bool hit = false;
+            int id = 0;
+            for (int j = 0; j < DSA_SLANES; ++j) {
+#pragma HLS unroll
+                if (take[j] && rank[j] == o) {
+                    hit = true;
+                    id = i * DSA_SLANES + j;
+                }
+            }
+            if (hit && pos < DSA_TOP_K) ids_buf[b][pos / DSA_SLANES] = id;
         }
-        n_out = pos;
+        n_out += cnt;
     }
     for (int r = 0; r < DSA_TOP_K / DSA_SLANES; ++r) {
 #pragma HLS pipeline II=1
