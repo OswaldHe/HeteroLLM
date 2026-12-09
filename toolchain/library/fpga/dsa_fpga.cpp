@@ -129,8 +129,12 @@ private:
 
 }  // namespace
 
+std::shared_ptr<IndexerTopK> make_fpga_indexer_hl(std::shared_ptr<LightningIndexer> rel, std::shared_ptr<TopK> topk);
+
 std::shared_ptr<IndexerTopK> make_fpga_indexer(std::shared_ptr<LightningIndexer> rel, std::shared_ptr<TopK> topk,
                                                const Config& c) {
+    // DeepSeek-V3.2 sizes: kernels/dsa_indexer/indexer_hl.h; otherwise the manual 16-head kernel.
+    if (c.index_heads == 64 && c.d_index == 128 && c.top_k == 2048) return make_fpga_indexer_hl(std::move(rel), std::move(topk));
     return std::make_shared<FpgaIndexerTopK>(std::move(rel), std::move(topk), c);
 }
 

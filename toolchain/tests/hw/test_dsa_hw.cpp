@@ -91,6 +91,29 @@ TEST_CASE("hw: native HIP kernels of DSA match the functional definition") {
 }
 
 #ifdef HETEROLLM_WITH_TAPA
+TEST_CASE("hw: the U55C 64-head indexer (indexer_hl) selects exactly the functional definition's top-k") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_DSA_HL_BITSTREAM");
+    runtime::Env env{{"seq_len", 8190}, {"batch", 1}};  // not a multiple of 4: padding keys
+    auto p = dsa_params("separate");
+    p.num["index_heads"] = 64;
+    Pipeline ref = run(p, env, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    Pipeline f = run(p, env, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    auto a = ref.get<dsa::TopKIds>().to_vector(), b = f.get<dsa::TopKIds>().to_vector();
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    CHECK(a == b);  // the same set; the kernel emits it in token order
+    check_close(f.get<dsa::AttnOut>().to_vector(), ref.get<dsa::AttnOut>().to_vector(), 1e-4);
+}
+
 TEST_CASE("hw: the U55C indexer (fused ComputeRel+Retrieval on DF) matches the functional definition") {
     runtime::register_library();
     DeviceGuard guard;

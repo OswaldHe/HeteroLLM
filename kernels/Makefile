@@ -114,3 +114,20 @@ hls-xo-%:
 xclbin-u55c-hmt: hmt/hmt.xo hmt/hmt_link.cfg
 	$(VPP) --link --target hw --platform $(PLATFORM) --config hmt/hmt_link.cfg --temp_dir hmt/_x.hmt \
 		--log_dir hmt/_x.hmt/logs --report_dir hmt/_x.hmt/reports -o hmt/hmt.xclbin $<
+
+# Iteration-1 kernels as file targets (rebuilt only when the source changes) for tools/fpga_flow.sbatch.
+dsa_indexer/dsa_hl.xo: dsa_indexer/indexer_hl.h
+	$(TOOL) --work-dir dsa_indexer/work.dsa_hl compile --top dsa_indexer_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-dsa-hl: dsa_indexer/dsa_hl.xo
+xclbin-u55c-dsa-hl: dsa_indexer/dsa_hl.xo dsa_indexer/dsa_hl_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config dsa_indexer/dsa_hl_link.cfg --temp_dir dsa_indexer/_x.dsa_hl \
+		--log_dir dsa_indexer/_x.dsa_hl/logs --report_dir dsa_indexer/_x.dsa_hl/reports -o dsa_indexer/dsa_hl.xclbin $<
+hls-u55c-hmt: hmt/hmt.xo
+hmt/hmt.xo: hmt/hmt_recall.h
+	$(TOOL) --work-dir hmt/work.xo_hmt compile --top hmt_recall_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-engram: deepseek_engram/engram.xo
+deepseek_engram/engram.xo: deepseek_engram/engram.h
+	$(TOOL) --work-dir deepseek_engram/work.xo_engram compile --top engram_fpga_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+xclbin-u55c-engram: deepseek_engram/engram.xo deepseek_engram/engram_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config deepseek_engram/engram_link.cfg --temp_dir deepseek_engram/_x.engram \
+		--log_dir deepseek_engram/_x.engram/logs --report_dir deepseek_engram/_x.engram/reports -o deepseek_engram/engram.xclbin $<
