@@ -7,6 +7,7 @@
 
 #include "doctest.h"
 #include "dsa.h"
+#include "moe.h"
 #include "rag.h"
 #include "recurrent.h"
 #include "sparse_attention.h"
@@ -19,9 +20,10 @@ namespace {
 
 Env small_env(const std::string& name) {
     if (name == "dsa") return {{"seq_len", 300}, {"batch", 2}};
-    if (name == "bm25_rag") return {{"num_docs", 200}};
+    if (name == "bm25_rag" || name == "bm25_rerank") return {{"num_docs", 200}};
     if (name == "hmt") return {{"num_memories", 64}};
     if (name == "engram") return {{"tokens", 16}};
+    if (name == "moe") return {{"tokens", 5}};
     return {{"seq_len", 1000}};
 }
 
@@ -29,6 +31,8 @@ runtime::Params small_params(const std::string& name) {
     runtime::Params p;
     if (name == "dsa") p.num = {{"d_latent", 32}, {"d_index", 16}, {"index_heads", 4}, {"heads", 2}, {"top_k", 32}};
     if (name == "hmt" || name == "engram") p.num = {{"d_model", 32}, {"d_key", 16}, {"rows_per_head", 101}};
+    if (name == "bm25_rerank") p.num = {{"top_k", 12}, {"rerank_keep", 3}, {"rerank_d", 32}, {"rerank_len", 48}};
+    if (name == "moe") p.num = {{"hidden", 64}, {"inter", 32}, {"experts", 16}, {"top_k", 4}, {"groups", 2}};
     if (name == "lserve" || name.rfind("seer", 0) == 0) p.num = {{"head_dim", 32}, {"d_gate", 16}, {"top_k", 8}, {"block_size", 32}};
     return p;
 }
@@ -255,4 +259,71 @@ TEST_CASE("engram variant=deepseek: the kernel's hash, an exact int16 projection
     Plan plan = kind_plan(probe);
     Pipeline het = build(&plan);
     CHECK(output_bytes(het) == output_bytes(e));
+}
+
+TEST_CASE("moe: grouped top-k routing, normalized weights; non-resident experts contribute nothing") {
+    Pipeline m = run("moe", nullptr);
+    auto score = m.get<moe::RouterScore>().to_vector();
+    auto& sel = m.get<moe::ExpertSel>();
+    auto ids = sel.to_vector();
+    auto w = sel.field_to_vector<float>(1);
+    const size_t N = 5, E = 16, K = 4, kg = 2, Eg = 8;
+    for (size_t t = 0; t < N; ++t) {
+        float wsum = 0.0f;
+        for (size_t g = 0; g < 2; ++g) {
+            for (size_t i = 0; i < kg; ++i) {
+                const int32_t e = ids[t * K + g * kg + i];
+                CHECK(e >= int32_t(g * Eg));
+                CHECK(e < int32_t((g + 1) * Eg));
+                if (i > 0) CHECK(score[t * E + e] <= score[t * E + ids[t * K + g * kg + i - 1]]);
+                size_t above = 0;  // no unselected expert of the group scores higher
+                for (size_t o = g * Eg; o < (g + 1) * Eg; ++o) above += score[t * E + o] > score[t * E + e];
+                CHECK(above <= i);
+            }
+        }
+        for (size_t i = 0; i < K; ++i) wsum += w[t * K + i];
+        CHECK(wsum == doctest::Approx(2.5));
+    }
+    // Only experts 0..7 (group 0) resident: the output is the group-0 part of the full output.
+    auto& entry = runtime::Registry::get().at("moe");
+    auto params = small_params("moe");
+    params.num["resident"] = 8;
+    Pipeline half = entry.make(params);
+    entry.example_inputs(half, small_env("moe"), 7, params);
+    half.read_memory();
+    half.forward();
+    auto yh = output_of<float>(half);
+    CHECK(half.get<moe::ExpertSel>().to_vector() == ids);  // same router
+    bool differs = false;
+    for (size_t i = 0; i < yh.size(); ++i) differs |= yh[i] != output_of<float>(m)[i];
+    CHECK(differs);
+    params.num["resident"] = 0;  // all
+    params.str["indexer"] = "fused";
+    Pipeline fused = entry.make(params);
+    entry.example_inputs(fused, small_env("moe"), 7, params);
+    fused.read_memory();
+    fused.forward();
+    CHECK(output_of<float>(fused) == output_of<float>(m));
+}
+
+TEST_CASE("bm25_rerank: the prompt holds the best reranked candidates, best first") {
+    Pipeline r = run("bm25_rerank", nullptr);
+    auto& corpus = r.get<rag::Corpus>();
+    auto tok = corpus.to_vector();
+    auto off = corpus.field_to_vector<int64_t>(1);
+    auto cand = r.get<rag::DocIds>().to_vector();
+    auto q = r.get<rag::QueryTokens>().to_vector();
+    REQUIRE(cand.size() == 12);
+    const auto w = rag::RerankWeights::from(small_params("bm25_rerank"));
+    std::vector<std::pair<float, int32_t>> scored;
+    for (int32_t d : cand)
+        scored.push_back({rag::ref_rerank_score(w, q.data(), q.size(), tok.data() + off[d], size_t(off[d + 1] - off[d]), 0), d});
+    std::stable_sort(scored.begin(), scored.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    std::vector<int32_t> expect;
+    for (size_t i = 0; i < 3; ++i) {
+        expect.insert(expect.end(), tok.begin() + off[scored[i].second], tok.begin() + off[scored[i].second + 1]);
+        expect.push_back(0);
+    }
+    expect.insert(expect.end(), q.begin(), q.end());
+    CHECK(output_of<int32_t>(r) == expect);
 }

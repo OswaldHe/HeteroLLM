@@ -4,6 +4,8 @@
  */
 #include "xrt_kernel.h"
 
+#include "heterollm/runtime/devices.h"
+
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -28,4 +30,16 @@ std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::
 }
 
 }  // namespace fpga
+
+namespace tapa_df {
+std::string pci_bdf() {
+    try {
+        const char* idx = std::getenv("HETEROLLM_XRT_DEVICE");
+        xrt::device d(idx ? static_cast<unsigned>(std::atoi(idx)) : 0u);
+        return d.get_info<xrt::info::device::bdf>();
+    } catch (...) {
+        return "";  // no board (or no XRT driver) on this node
+    }
+}
+}  // namespace tapa_df
 }  // namespace heterollm

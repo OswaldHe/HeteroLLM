@@ -91,8 +91,9 @@ def _explorer(args, keys) -> Explorer:
     if args.profiles:
         with open(args.profiles) as f:
             data = json.load(f)
-        profiles = ProfileDB.from_json(data["measurements"] if isinstance(data, dict) else data)
-    return Explorer(graph, load_system(args.system), counts, profiles, scope=args.scope, margin=args.margin)
+        profiles = ProfileDB.from_file_data(data)
+    system = profiles.calibrate_power(load_system(args.system))
+    return Explorer(graph, system, counts, profiles, scope=args.scope, margin=args.margin)
 
 
 def cmd_explore(args):
@@ -101,6 +102,8 @@ def cmd_explore(args):
     it = ex.step(env)
     print(f"pipeline {args.pipeline} on {args.system} at {env} (scope={args.scope})")
     print(it.report(ex.graph))
+    if it.best is not None and it.best.energy_j > 0:
+        print(f"estimated energy per call of the best mapping: {it.best.energy_j * 1e3:.3f} mJ")
     for r in it.recommendations:
         print("\n" + r.template)
     for f in it.fusions:

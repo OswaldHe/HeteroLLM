@@ -128,10 +128,24 @@ name.
 | --- | --- | --- |
 | `dsa` | int16 RoPE key index / lightning indexer / top-k / sparse latent attention | seq_len, batch |
 | `lserve` | page min-max / max-reduction bound / top-k pages / block-sparse attention | seq_len |
+| `lserve`, `variant="maxdot"` | int16 keys / max over the page of the int16 dot / top-k pages / block-sparse attention | seq_len |
 | `seer_topk`, `seer_threshold` | pooled + projected gate keys / gate softmax / top-k or threshold / block-sparse attention | seq_len |
-| `bm25_rag` | TF-IDF partial scores / BM25 / top-k docs / prompt building | num_docs |
+| `seer_*`, `variant="int"` | int16 gate keys / raw int16 dot (no softmax) / top-k or `score > int_threshold` / block-sparse attention | seq_len |
+| `bm25_rag` | TF-IDF partial scores / BM25 / top-k docs / prompt building (`variant="manual"`: the manual kernel's term = doc mod 16 semantics) | num_docs |
+| `bm25_rerank` | as `bm25_rag` (top-32 candidates) / ApplyMem: cross-encoder reranking (one transformer layer), prompt from the best `rerank_keep` (2-stage RAG) | num_docs |
 | `hmt` | key projection / cross-attention / soft recall (memory) / prepend (memory) | num_memories |
 | `engram` | table layout / 64-bit n-gram hash / gather (memory) / gated residual (memory) | tokens |
+| `engram`, `variant="deepseek"` | int16 table layout / multiplicative-xor 2-3-gram hash / gather + int16 KV projection (memory) / RMSNorm gate + short conv + residual (memory) | tokens |
+| `moe` | int16 router table / sigmoid router / grouped top-k experts / int16 expert FFNs of the resident experts | tokens |
+
+The non-default variants reproduce the manual-deployment kernels in `kernels/`
+exactly, so a bitstream built for them can be wrapped and checked
+bit-for-bit (or to float rounding where the kernel uses `exp`).
+`indexer="fused"` fuses ComputeRel+Retrieval; `indexer="fpga"` uses the
+U55C kernel of the variant (see Hardware backends). The `moe` defaults are
+DeepSeek-V3.2's: 256 resident experts of hidden 7168 and inter 2048, about 22 GB
+of int16 weights. For counting and exploration, pass `resident=` (experts held by
+the device), or smaller `hidden=`/`inter=`/`experts=`.
 
 ## 3. Explorer: modeling and profiling guided DSE
 
@@ -211,19 +225,35 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
 ```
 
 - **`HIP=1`: Dense Handler.** Data lives in `hipMalloc` buffers
-  (`runtime/hip/hip_device.cpp`). Native DSA kernels in
-  `library/hip/dsa_hip.cpp`:
-  - key projection: rocBLAS GEMM, then RoPE and int16 quantization;
-  - int16 lightning indexer, bit-identical to the reference;
-  - stable radix-sort top-k, shared by every float `TopKRetrieval`;
-  - sparse attention: gather, then rocBLAS GEMMs and a softmax.
-- **`TAPA=1`: DF Handler.** Kernels from `kernels/` are launched through
-  TAPA, with software simulation when no bitstream is given.
-  `dsa(indexer="fpga")` replaces ComputeRel+Retrieval with a fused stage
-  whose native DF kernel is `kernels/dsa_indexer/indexer_top`. It repacks the
-  int16 key index into the kernel's 8-channel layout once per MemoryIndex
-  version. The bitstream's constants require 16 index heads, width 128,
-  top-k 2048, and seq_len ≥ 2048 and a multiple of 16.
+  (`runtime/hip/hip_device.cpp`). Every library stage has a native HIP kernel
+  (`library/hip/*.cpp`). Integer and quantization stages avoid FMA
+  contraction, so they are bit-identical to the functional definition:
+  int16 indices, lightning indexer, page bounds, BM25 index and scores,
+  hashes, the Engram projection, the MoE router table and top-k. Stages
+  with `exp` or float GEMMs match to float rounding.
+  - DSA: rocBLAS key projection, then RoPE and int16; register-blocked int16
+    lightning indexer; stable radix-sort top-k, shared by every float
+    `TopKRetrieval`; gather, then rocBLAS sparse attention.
+  - BM25 index building: segmented radix sort, run-length encoding and
+    scans. Only the idf of each distinct term (one `log` per term) is computed
+    on the host.
+- **`TAPA=1`: DF Handler.** The kernels in `kernels/` are wrapped as fused
+  DF stages (`library/fpga/*.cpp`). A wrapper runs TAPA software simulation
+  when no bitstream is given and XRT when given an `.xclbin`. The XRT path
+  keeps memory-side buffers resident in HBM until their data version changes.
+
+  | Pipeline (`indexer="fpga"`) | Kernel | Fused stages | Constraints |
+  | --- | --- | --- | --- |
+  | `dsa` | `dsa_indexer/indexer_top` | ComputeRel+Retrieval | 16 index heads, width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
+  | `bm25_rag` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | |
+  | `lserve` | `lserve/lserve_bound_top` (bound) or `lserve/indexer_lserve_long` (maxdot) | ComputeRel+Retrieval | |
+  | `seer_*`, `variant="int"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | d_gate 128, top-k ≤ 64 |
+  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
+  | `moe` | `moe/moe_fpga_top` | ComputeRel+Retrieval+ApplyMem | hidden 7168, inter 2048, 256 experts, top-8 in 2 groups, zero dequant shifts; about 34 resident experts per half on the board |
+
+  The Engram GPU-FPGA plan of the paper runs the fused stage on DF and
+  ApplyMem on DENSE (`tests/hw/test_recurrent_hw.cpp`).
+  `tools/fpga_flow.sbatch` runs HLS, cosim and the v++ link without a board.
 - **Selecting devices from Python:**
   `hl.load("dsa", indexer="fpga", devices={"dense": "hip", "df": "tapa", "bitstream": "indexer.xclbin"})`,
   or `hl.init_devices(...)`. Native kernels only run when their real handler
@@ -233,6 +263,16 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   `python/heterollm/profiles/measured/dsa.mi210.json`); pass it to the
   explorer with `--profiles`. In decode scope, a memory-phase measurement
   calibrates its own per-token model.
+- **Measured energy.** `profile_pipeline.py --energy SECONDS` runs each plan
+  back to back while `heterollm.power` samples board power:
+  - MI210: sysfs hwmon, found through the GPU's PCI address (about 10 ms per sample).
+  - U55C: `xbutil` electrical report (about 1 s per sample).
+
+  It records the average power, the busy time per location and the energy per
+  call. Given such profiles, the explorer replaces the devices' datasheet
+  active/idle power with the measured values. The MI210 idles at 44 W.
+  `tools/gpu_profile.sh` measures the GPU-centric baseline (latency + energy)
+  of every workload.
 
 **DSA on MI210, measured** (d_latent 512, d_index 128, 64 index heads, 16 heads, top-k 2048, batch 1):
 
@@ -251,12 +291,11 @@ are profiled on the board.
 
 ## Remaining milestones
 
-- **DSA on the U55C board.** All U55Cs were allocated while this was built.
-  The TAPA path is validated in software simulation; the next steps are an
-  on-board run with the indexer bitstream (`HETEROLLM_BITSTREAM=...`), FPGA
-  profiles, and a regenerated strategy database. Today the TAPA path stages
-  DF data through host memory at each launch. An XRT-native DF handler with
-  persistent HBM buffers and GPU↔FPGA P2P (`backend/p2p_handler`,
-  `p2p_comm`) is needed to match the paper's P2P setup.
-- BM25-RAG on the BM25 bitstream (`backend/lib/python`, `rag_test`).
-- LServe, SeerAttention, Engram and the remaining kernels.
+- **On-board runs.** All U55Cs were allocated while this was built, so the
+  DF kernels are validated in TAPA software simulation, plus RTL cosim for
+  the precomputed BM25 kernel (`tools/onboard_profile.sbatch` is queued). Next: on-board runs with the
+  bitstreams, FPGA profiles, and regenerated strategy databases.
+- **GPU↔FPGA P2P.** DF transfers go through host memory. The paper's P2P
+  setup needs `backend/p2p_handler` / `p2p_comm` wired into the HostCommHandler.
+- **Multi-device DF.** The 2-FPGA MoE deployment runs its two halves one
+  after the other on one board.

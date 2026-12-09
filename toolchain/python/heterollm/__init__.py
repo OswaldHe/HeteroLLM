@@ -61,11 +61,27 @@ def init_devices(dense: str = "auto", df: str = "emulated", bitstream: str = "",
     """
     c = _core()
     c.reset_devices()
+    _installed.clear()
     if dense == "hip" or (dense == "auto" and c.hip_available()):
         c.install_hip(gpu)
+        _installed["gpu"] = gpu
     if df == "tapa":
         c.install_tapa(df_name, bitstream)
+        if bitstream.endswith(".xclbin"):
+            _installed["xclbin"] = bitstream
     return c.system_signature()
+
+
+_installed: dict = {}
+
+
+def power_meter():
+    """A heterollm.power.PowerMeter for the devices installed by init_devices (real GPU / FPGA board)."""
+    from .power import PowerMeter
+    c = _core()
+    bus = c.hip_pci_bus_id(_installed["gpu"]) if "gpu" in _installed else ""
+    bdf = c.fpga_pci_bdf() if "xclbin" in _installed else ""
+    return PowerMeter.for_installed_devices(bus, bdf)
 
 
 def load(name: str, *, strategy: Union[str, dict, None] = "auto", plan: Optional[dict] = None,

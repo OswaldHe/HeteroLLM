@@ -149,6 +149,8 @@ PYBIND11_MODULE(_C, m) {
     m.def("system_signature", [] { return UnifiedRuntime::get().system_signature(); });
     m.def("hip_available", &hip::available, "built with HIP=1 and a GPU is visible");
     m.def("install_hip", &hip::install, py::arg("device") = 0, "install the HIP dense handler");
+    m.def("hip_pci_bus_id", &hip::pci_bus_id, py::arg("device") = 0, "PCI address of a GPU (\"\" without HIP)");
+    m.def("fpga_pci_bdf", &tapa_df::pci_bdf, "PCI address of the XRT device (\"\" without a board)");
     m.def("tapa_available", &tapa_df::available, "built with TAPA=1");
     m.def("install_tapa", &tapa_df::install, py::arg("name") = "u55c", py::arg("bitstream") = "",
           "install the TAPA dataflow handler (empty bitstream = software simulation)");

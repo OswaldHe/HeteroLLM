@@ -60,6 +60,32 @@ TEST_CASE("hw: HIP BM25-RAG (index, scoring, top-k, prompt) is bit-identical to 
     }
 }
 
+TEST_CASE("hw: HIP 2-stage RAG (BM25 + cross-encoder reranker) matches the functional definition") {
+    if (!hip::available()) {
+        MESSAGE("no HIP GPU visible: skipped");
+        return;
+    }
+    runtime::register_library();
+    DeviceGuard guard;
+    auto& e = runtime::Registry::get().at("bm25_rerank");
+    runtime::Params p;  // 32 candidates of up to 128 tokens, keep 4
+    auto build = [&](const Plan* plan) {
+        Pipeline pipe = e.make(p);
+        e.example_inputs(pipe, {{"num_docs", 3000}}, 5, p);
+        if (plan) pipe.apply_plan(pipe.insert_transfers(*plan));
+        pipe.read_memory();
+        pipe.forward();
+        return pipe;
+    };
+    Pipeline ref = build(nullptr);
+    hip::install(0);
+    Plan plan = ref.uniform_plan(Location::DENSE);
+    Pipeline g = build(&plan);
+    for (auto& st : g.stages()) CHECK(st->impl(Location::DENSE) == KernelImpl::NATIVE);
+    CHECK(g.get<rag::DocIds>().to_vector() == ref.get<rag::DocIds>().to_vector());
+    CHECK(g.get<rag::Prompt>().to_vector() == ref.get<rag::Prompt>().to_vector());  // same reranked order
+}
+
 #ifdef HETEROLLM_WITH_TAPA
 TEST_CASE("hw: U55C BM25 kernels (precomputed TF-IDF and manual) match their functional definitions") {
     runtime::register_library();

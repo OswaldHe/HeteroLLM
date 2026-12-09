@@ -33,7 +33,7 @@ Memory -> PrepareMem -> MemoryIndex -> ComputeRel(+InputQuery) -> Score
 ├── toolchain/                  # the HeteroLLM framework (see toolchain/README.md)
 │   ├── frontend/include/       # C++ development interface: data types, stages, compose_pipe, perf counters
 │   ├── runtime/                # strategy database, scheduler, registry, pybind11 core
-│   ├── library/                # kernel library: dsa, lserve, seer, bm25_rag, hmt, engram
+│   ├── library/                # kernel library: dsa, lserve, seer, bm25_rag, hmt, engram, moe (+ hip/, fpga/ wrappers)
 │   ├── python/heterollm/       # `import heterollm as hl`, PyTorch wrapper, explorer, hardware profiles
 │   ├── tools/                  # code injection + hl_count performance counting
 │   ├── backend/                # P2P handler and BM25 launchers (hardware milestones)

@@ -229,7 +229,7 @@ void GatherProject::run_ref_kernel(const NgramRows& rows, const EngramTable16& t
 }
 
 namespace {
-float rms_inv(const float* x, size_t n) {
+float ref_rms_inv(const float* x, size_t n) {
     float sq = 0.0f;
     for (size_t i = 0; i < n; ++i) {
         sq += x[i] * x[i];
@@ -252,7 +252,7 @@ void GateConv::run_ref_kernel(const EngramKV& kv, const TokenWindow& w, GatedHid
         for (size_t g = 0; g < G; ++g) {
             const float* k = x + t * (G + 1) * D + g * D;
             const float* h = hid + (t * G + g) * D;
-            const float ik = rms_inv(k, D), ih = rms_inv(h, D);
+            const float ik = ref_rms_inv(k, D), ih = ref_rms_inv(h, D);
             double dot = 0.0;
             for (size_t d = 0; d < D; ++d) {
                 nk[d] = k[d] * ik * w_.norm1[g * D + d];
@@ -267,7 +267,7 @@ void GateConv::run_ref_kernel(const EngramKV& kv, const TokenWindow& w, GatedHid
             for (size_t d = 0; d < D; ++d) {
                 ug[d] = gate * val[d];
             }
-            uinv[t * G + g] = rms_inv(ug, D);
+            uinv[t * G + g] = ref_rms_inv(ug, D);
         }
     }
     for (size_t t = 0; t < S; ++t) {

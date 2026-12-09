@@ -8,6 +8,11 @@ real device, as a ProfileDB JSON for `python -m heterollm.explorer ... --profile
   python tools/profile_pipeline.py --pipeline dsa --devices dense=hip \
       --param d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048 \
       --plans dense --sweep seq_len=8192,32768,131072,524288 --out measured.json
+
+With --energy SECONDS, every (env, plan) also runs forward() back to back for
+SECONDS while the board power of the GPU and FPGA is sampled (heterollm.power),
+recording the average power, the busy time per location and the energy per call;
+the explorer calibrates the devices' active / idle power from these records.
 """
 import argparse
 import json
@@ -33,6 +38,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=10)
     ap.add_argument("--memory-repeat", type=int, default=None,
                     help="timed read_memory() runs (default: --repeat); 1 for slow host-side index builds")
+    ap.add_argument("--energy", type=float, default=0.0,
+                    help="seconds of back-to-back forward() per (env, plan) with power sampling (0: off)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -57,7 +64,16 @@ def main():
     db = ProfileDB()
     if os.path.exists(args.out):
         with open(args.out) as f:
-            db = ProfileDB.from_json(json.load(f)["measurements"])
+            db = ProfileDB.from_file_data(json.load(f))
+    meter, idle = None, {}
+    if args.energy > 0:
+        meter = hl.power_meter()
+        if not meter.sources:
+            print("--energy: no power telemetry for the installed devices; skipped")
+            meter = None
+        else:
+            idle = meter.idle(2.0)
+            print("idle power: " + ", ".join(f"{l}={w:.1f}W" for l, w in idle.items()))
     for v in _values(spec.replace(",", "|")) if ":" not in spec else _values(spec):
         env = {key: v, **{k: int(x) for k, x in _kv(args.env).items()}}
         m.example_inputs(seed=1, **env)
@@ -78,9 +94,20 @@ def main():
             med = {s: statistics.median(v) for s, v in samples.items()}
             db.add_run(m.env(), m.plan, {"stage_us": med}, native)
             print(f"{system} {env} {plan['stages']}: " + ", ".join(f"{s}={us:.1f}us" for s, us in med.items()))
+            if meter:
+                fwd = {s: us for s, us in m.last_stats["stage_us"].items()}
+                busy = {}
+                for s in fwd:
+                    busy[m.plan["stages"][s]] = busy.get(m.plan["stages"][s], 0.0) + med.get(s, fwd[s]) * 1e-6
+                n, elapsed, avg = meter.measure(m.forward, args.energy)
+                t = elapsed / n
+                db.power.append({"env": m.env(), "stages": dict(m.plan["stages"]), "forward_s": t, "busy_s": busy,
+                                 "power_w": avg, "idle_w": idle, "energy_j": {l: w * t for l, w in avg.items()}})
+                print("  energy/call: " + ", ".join(f"{l}={w:.1f}W x {t * 1e3:.3f}ms = {w * t * 1e3:.3f}mJ"
+                                                    for l, w in avg.items()))
     with open(args.out, "w") as f:
         json.dump({"pipeline": args.pipeline, "system": system, "params": params,
-                   "measurements": db.to_json()}, f, indent=1)
+                   "measurements": db.to_json(), "energy": db.power}, f, indent=1)
     print(f"wrote {args.out}")
 
 

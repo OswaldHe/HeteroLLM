@@ -8,8 +8,11 @@
  */
 #include <hip/hip_runtime.h>
 #include <hipcub/hipcub.hpp>
+#include <rocblas/rocblas.h>
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 
 #include "../rag.h"
 
@@ -187,7 +190,165 @@ __global__ void copy_docs(const int32_t* tok, const int64_t* span, const int64_t
     if (threadIdx.x == 0) out[dst[i] + len] = sep;
 }
 
+// ---- 2-stage RAG reranker ----
+
+rocblas_handle blas() {
+    static thread_local rocblas_handle h = [] {
+        rocblas_handle r;
+        if (rocblas_create_handle(&r) != rocblas_status_success) throw Error("rocblas_create_handle failed");
+        return r;
+    }();
+    return h;
+}
+
+/// Row-major C[M, N] = A[M, K] B[K, N] + beta C.
+void gemm(const float* A, const float* B, float* C, int M, int K, int N, float beta) {
+    const float one = 1.0f;
+    if (rocblas_sgemm(blas(), rocblas_operation_none, rocblas_operation_none, N, M, K, &one, B, N, A, K, &beta, C, N) !=
+        rocblas_status_success)
+        throw Error("rocblas_sgemm(reranker) failed");
+}
+
+// x[c, t] = embed[token] + pos[t] for t < T_c (tokens = query, sep, document), 0 beyond.
+__global__ void rerank_embed(const int32_t* tok, const int64_t* span, const int32_t* q, int nq, int32_t sep,
+                             const int32_t* T, const float* embed, const float* pos, long long V, int L, int D, float* x) {
+    const int c = blockIdx.x / L, t = blockIdx.x % L;
+    float* row = x + static_cast<size_t>(blockIdx.x) * D;
+    if (t >= T[c]) {
+        for (int j = threadIdx.x; j < D; j += blockDim.x) row[j] = 0.0f;
+        return;
+    }
+    const long long id = t < nq ? q[t] : (t == nq ? sep : tok[span[2 * c] + t - nq - 1]);
+    const size_t e = static_cast<size_t>(((id % V) + V) % V);
+    for (int j = threadIdx.x; j < D; j += blockDim.x) row[j] = embed[e * D + j] + pos[static_cast<size_t>(t) * D + j];
+}
+
+// One block per (candidate, position): softmax(q k^T / sqrt(D)) v over the candidate's T_c positions.
+__global__ void rerank_attention(const float* qkv, const int32_t* T, int L, int D, float* a) {
+    extern __shared__ float p[];  // [L]
+    __shared__ float red[2];
+    const int c = blockIdx.x / L, t = blockIdx.x % L, Tc = T[c];
+    float* out = a + static_cast<size_t>(blockIdx.x) * D;
+    if (t >= Tc) {
+        for (int j = threadIdx.x; j < D; j += blockDim.x) out[j] = 0.0f;
+        return;
+    }
+    const float* base = qkv + static_cast<size_t>(c) * L * 3 * D;
+    const float* qt = base + static_cast<size_t>(t) * 3 * D;
+    const float scale = 1.0f / sqrtf(static_cast<float>(D));
+    for (int u = threadIdx.x; u < Tc; u += blockDim.x) {
+        float dot = 0.0f;
+        for (int j = 0; j < D; ++j) dot += qt[j] * base[static_cast<size_t>(u) * 3 * D + D + j];
+        p[u] = dot * scale;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float mx = -INFINITY, sum = 0.0f;
+        for (int u = 0; u < Tc; ++u) mx = fmaxf(mx, p[u]);
+        for (int u = 0; u < Tc; ++u) sum += (p[u] = expf(p[u] - mx));
+        red[0] = sum;
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < D; j += blockDim.x) {
+        float acc = 0.0f;
+        for (int u = 0; u < Tc; ++u) acc += p[u] / red[0] * base[static_cast<size_t>(u) * 3 * D + 2 * D + j];
+        out[j] = acc;
+    }
+}
+
+__global__ void relu_inplace(float* v, size_t n) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = fmaxf(v[i], 0.0f);
+}
+
+// One block per candidate: mean over its positions, dot with ws.
+__global__ void rerank_pool(const float* f, const int32_t* T, const float* ws, int L, int D, float* score) {
+    __shared__ float part[256];
+    const int c = blockIdx.x, Tc = T[c];
+    float acc = 0.0f;
+    for (int j = threadIdx.x; j < D; j += blockDim.x) {
+        float pooled = 0.0f;
+        for (int t = 0; t < Tc; ++t) pooled += f[(static_cast<size_t>(c) * L + t) * D + j];
+        acc += pooled / static_cast<float>(Tc) * ws[j];
+    }
+    part[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) part[threadIdx.x] += part[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) score[c] = part[0];
+}
+
 }  // namespace
+
+void RerankPromptBuilder::run_dense_kernel(const Corpus& c, const DocIds& ids, const QueryTokens& q, Prompt& out) {
+    const int k = static_cast<int>(ids.numel());
+    const int D = static_cast<int>(w_.d), L = static_cast<int>(w_.max_len), nq = static_cast<int>(q.numel());
+    if (!dev_) {
+        std::vector<float> all;
+        for (auto* v : {&w_.embed, &w_.pos, &w_.wqkv, &w_.wo, &w_.w1, &w_.w2, &w_.ws}) all.insert(all.end(), v->begin(), v->end());
+        dev_ = UnifiedRuntime::get().handler(Location::DENSE).allocate(all.size() * sizeof(float));
+        dev_->write_from_host(all.data(), all.size() * sizeof(float));
+    }
+    const float* embed = static_cast<const float*>(dev_->data());
+    const float* pos = embed + w_.embed.size();
+    const float* wqkv = pos + w_.pos.size();
+    const float* wo = wqkv + w_.wqkv.size();
+    const float* w1 = wo + w_.wo.size();
+    const float* w2 = w1 + w_.w1.size();
+    const float* ws = w2 + w_.w2.size();
+    Dev<int64_t> span(2 * static_cast<size_t>(k));
+    std::vector<int64_t> hs(2 * static_cast<size_t>(k));
+    if (k) {
+        doc_spans<<<grid(k), 256>>>(c.field_data<int64_t>(1, here()), ids.data(here()), span.p, k);
+        check(hipMemcpy(hs.data(), span.p, hs.size() * sizeof(int64_t), hipMemcpyDeviceToHost), "hipMemcpy");
+    }
+    std::vector<int32_t> hT(k);
+    for (int i = 0; i < k; ++i) hT[i] = static_cast<int32_t>(std::min<int64_t>(L, nq + 1 + (hs[2 * i + 1] - hs[2 * i])));
+    std::vector<float> hscore(k);
+    if (k) {
+        const size_t rows = static_cast<size_t>(k) * L;
+        Dev<int32_t> T(k);
+        Dev<float> x(rows * D), qkv(rows * 3 * D), a(rows * D), h(rows * D), f1(rows * 4 * D), f(rows * D), score(k);
+        check(hipMemcpy(T.p, hT.data(), k * sizeof(int32_t), hipMemcpyHostToDevice), "hipMemcpy");
+        rerank_embed<<<static_cast<unsigned>(rows), 64>>>(c.data(here()), span.p, q.data(here()), nq, sep_, T.p, embed, pos,
+                                                         static_cast<long long>(w_.vocab), L, D, x.p);
+        gemm(x.p, wqkv, qkv.p, static_cast<int>(rows), D, 3 * D, 0.0f);
+        rerank_attention<<<static_cast<unsigned>(rows), 64, L * sizeof(float)>>>(qkv.p, T.p, L, D, a.p);
+        check(hipMemcpy(h.p, x.p, rows * D * sizeof(float), hipMemcpyDeviceToDevice), "hipMemcpy");
+        gemm(a.p, wo, h.p, static_cast<int>(rows), D, D, 1.0f);  // h = x + a Wo
+        gemm(h.p, w1, f1.p, static_cast<int>(rows), D, 4 * D, 0.0f);
+        relu_inplace<<<grid(rows * 4 * D), 256>>>(f1.p, rows * 4 * D);
+        check(hipMemcpy(f.p, h.p, rows * D * sizeof(float), hipMemcpyDeviceToDevice), "hipMemcpy");
+        gemm(f1.p, w2, f.p, static_cast<int>(rows), 4 * D, D, 1.0f);  // f = h + relu(h W1) W2
+        rerank_pool<<<static_cast<unsigned>(k), 256>>>(f.p, T.p, ws, L, D, score.p);
+        check(hipGetLastError(), "reranker");
+        check(hipMemcpy(hscore.data(), score.p, k * sizeof(float), hipMemcpyDeviceToHost), "hipMemcpy");
+    }
+    std::vector<int> order(k);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return hscore[x] > hscore[y]; });
+    const int keep = std::min(static_cast<int>(keep_), k);
+    std::vector<int64_t> ks(2 * static_cast<size_t>(keep)), kd(static_cast<size_t>(keep));
+    size_t total = 0;
+    for (int i = 0; i < keep; ++i) {
+        ks[2 * i] = hs[2 * order[i]];
+        ks[2 * i + 1] = hs[2 * order[i] + 1];
+        kd[i] = static_cast<int64_t>(total);
+        total += static_cast<size_t>(ks[2 * i + 1] - ks[2 * i]) + 1;
+    }
+    out.resize({total + q.numel()});
+    if (keep) {
+        Dev<int64_t> sp(ks.size()), dst(kd.size());
+        check(hipMemcpy(sp.p, ks.data(), ks.size() * sizeof(int64_t), hipMemcpyHostToDevice), "hipMemcpy");
+        check(hipMemcpy(dst.p, kd.data(), kd.size() * sizeof(int64_t), hipMemcpyHostToDevice), "hipMemcpy");
+        copy_docs<<<static_cast<unsigned>(keep), 256>>>(c.data(here()), sp.p, dst.p, sep_, out.data(here()));
+        check(hipGetLastError(), "copy_docs");
+    }
+    hip_copy(out.data(here()) + total, q.data(here()), q.numel() * sizeof(int32_t));
+    check(hipDeviceSynchronize(), "reranker");
+}
 
 void BM25IndexBuilder::run_dense_kernel(const Corpus& c, BM25Index& idx) {
     const size_t N = c.num_docs();

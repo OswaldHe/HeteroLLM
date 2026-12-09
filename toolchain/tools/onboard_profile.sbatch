@@ -6,7 +6,7 @@
 #SBATCH -p xrtb
 #SBATCH --gpus=mi210:1,u55c:1
 #SBATCH -c 16
-#SBATCH --mem=128G
+#SBATCH --mem=96G
 #SBATCH -t 1-00:00:00
 #SBATCH -o toolchain/build/onboard/%x.%j.out
 set -o pipefail
@@ -17,6 +17,18 @@ PY=python
 DSA_XCLBIN=$ROOT/kernels/dsa_indexer/indexer_kernel.xclbin
 BM25_MANUAL_XCLBIN=$ROOT/kernels/bm25/indexer_bm25.xclbin
 BM25_PRE_XCLBIN=$ROOT/kernels/bm25/bm25_pre_top.xclbin
+# Prebuilt bitstreams whose kernel signature matches the current sources (xclbinutil --info);
+# lserve_bound_top / seer_threshold_top come from tools/fpga_flow.sbatch.
+ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram_v3_2ch.xclbin
+MOE_XCLBIN=$ROOT/kernels/moe/moe_v1.xclbin
+declare -A BITS=(
+  [HETEROLLM_LSERVE_LONG_BITSTREAM]=$ROOT/kernels/lserve/indexer_lserve_long_v2.xclbin
+  [HETEROLLM_LSERVE_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound_top.xclbin
+  [HETEROLLM_SEER_TOPK_BITSTREAM]=$ROOT/kernels/seerattention/indexer_seer_token_budget.xclbin
+  [HETEROLLM_SEER_THRESHOLD_BITSTREAM]=$ROOT/kernels/seerattention/seer_threshold_top.xclbin
+  [HETEROLLM_ENGRAM_BITSTREAM]=$ENGRAM_XCLBIN
+  [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
+)
 OUT=$ROOT/toolchain/python/heterollm/profiles/measured
 set -x
 hostname; date
@@ -29,6 +41,7 @@ make -j16 HIP=1 TAPA=1 python PYTHON=$PY
 # 1. Native kernels on the board vs functional definitions.
 export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MANUAL_XCLBIN
 [ -f "$BM25_PRE_XCLBIN" ] && export HETEROLLM_BM25_BITSTREAM=$BM25_PRE_XCLBIN
+for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
 ./build-hip-tapa/heterollm_tests -tc="hw:*"
 
 # 2. DSA, fused indexer (16 index heads as in the bitstream): GPU vs U55C.
@@ -53,4 +66,24 @@ for V in precomputed manual; do
       --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" --memory-repeat 1 \
       --sweep $DOCS --out $OUT/bm25_$V.mi210_u55c.json
 done
+
+# 4. Engram (variant=deepseek, the kernel's tables): GPU only vs the paper's GPU-FPGA plan.
+P=variant=deepseek
+TOK=tokens=16,128,1024
+$PY tools/profile_pipeline.py --pipeline engram --param $P --devices dense=hip --plans dense \
+    --sweep $TOK --out $OUT/engram_deepseek.mi210_u55c.json || true
+$PY tools/profile_pipeline.py --pipeline engram --param $P,indexer=fpga \
+    --devices dense=hip,df=tapa,bitstream=$ENGRAM_XCLBIN \
+    --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" \
+    --sweep $TOK --out $OUT/engram_deepseek.mi210_u55c.json || true
+
+# 5. MoE (kernel configuration, 8 resident experts routed to): GPU vs U55C.
+P=resident=8,route_to_resident=1
+TOK=tokens=1,16,128
+$PY tools/profile_pipeline.py --pipeline moe --param $P --devices dense=hip --plans dense \
+    --sweep $TOK --out $OUT/moe.mi210_u55c.json || true
+$PY tools/profile_pipeline.py --pipeline moe --param $P,indexer=fpga \
+    --devices dense=hip,df=tapa,bitstream=$MOE_XCLBIN \
+    --plans "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df" \
+    --sweep $TOK --out $OUT/moe.mi210_u55c.json || true
 date

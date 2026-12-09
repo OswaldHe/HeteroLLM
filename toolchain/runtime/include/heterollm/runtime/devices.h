@@ -19,6 +19,8 @@ namespace hip {
 bool available();
 /// Install the HIP dense handler for GPU `device` (process-wide).
 void install(int device = 0);
+/// PCI address of GPU `device` ("0000:c1:00.0"), for power telemetry; "" without HIP.
+std::string pci_bus_id(int device = 0);
 }  // namespace hip
 
 namespace tapa_df {
@@ -29,6 +31,9 @@ bool available();
 void install(const std::string& name, const std::string& bitstream);
 /// Bitstream configured by install() ("" = csim).
 const std::string& bitstream();
+/// PCI address of the XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0),
+/// for power telemetry; "" without XRT or without a board.
+std::string pci_bdf();
 }  // namespace tapa_df
 }  // namespace heterollm
 

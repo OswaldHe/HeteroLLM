@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .counts import CountModel
@@ -31,8 +31,48 @@ from .search import exhaustive
 
 @dataclass
 class ProfileDB:
-    """Measured stage latencies: (stage, location) -> [(env, seconds)]."""
+    """Measured stage latencies: (stage, location) -> [(env, seconds)], and power records
+    (tools/profile_pipeline.py --energy): per run, the forward latency, the busy time and the
+    average board power of each location, and the idle power."""
     data: Dict[Tuple[str, str], List[Tuple[Dict[str, float], float]]] = field(default_factory=dict)
+    power: List[dict] = field(default_factory=list)
+
+    @classmethod
+    def from_file_data(cls, data) -> "ProfileDB":
+        """A profile_pipeline.py output (or a bare measurement list)."""
+        if isinstance(data, list):
+            return cls.from_json(data)
+        db = cls.from_json(data.get("measurements", []))
+        db.power = list(data.get("energy", []))
+        return db
+
+    def measured_power(self) -> Dict[str, Tuple[float, float]]:
+        """location -> (active W, idle W). With busy fraction f of a run, average power is
+        idle + f (active - idle); runs with f < 5 % say too little about the active power."""
+        out = {}
+        for loc in sorted({l for r in self.power for l in r.get("power_w", {})}):
+            idle = [r["idle_w"][loc] for r in self.power if loc in r.get("idle_w", {})]
+            p_idle = statistics.median(idle) if idle else 0.0
+            act = []
+            for r in self.power:
+                f = r.get("busy_s", {}).get(loc, 0.0) / r["forward_s"] if r.get("forward_s") else 0.0
+                if loc in r.get("power_w", {}) and f >= 0.05:
+                    act.append(p_idle + (r["power_w"][loc] - p_idle) / min(f, 1.0))
+            if act:
+                out[loc] = (statistics.median(act), p_idle)
+        return out
+
+    def calibrate_power(self, system: System) -> System:
+        """The system with the measured active / idle power of its devices."""
+        measured = self.measured_power()
+        if not measured:
+            return system
+        devices = dict(system.devices)
+        for loc, (active, idle) in measured.items():
+            if loc in devices:
+                devices[loc] = replace(devices[loc], power_active_w=active, power_idle_w=idle,
+                                       source=devices[loc].source + "; power measured")
+        return replace(system, devices=devices)
 
     def add(self, stage: str, loc: str, env: Mapping[str, float], seconds: float):
         self.data.setdefault((stage, loc), []).append((dict(env), seconds))

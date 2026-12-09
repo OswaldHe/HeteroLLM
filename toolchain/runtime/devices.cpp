@@ -14,6 +14,7 @@ namespace heterollm {
 namespace hip {
 bool available() { return false; }
 void install(int) { throw NotImplementedError("HeteroLLM was built without HIP support (make HIP=1)"); }
+std::string pci_bus_id(int) { return ""; }
 }  // namespace hip
 #endif
 
@@ -55,5 +56,8 @@ void install(const std::string& name, const std::string& bitstream) {
 }
 
 const std::string& bitstream() { return bitstream_ref(); }
+#ifndef HETEROLLM_WITH_TAPA
+std::string pci_bdf() { return ""; }  // with TAPA=1: library/fpga/xrt_kernel.cpp
+#endif
 }  // namespace tapa_df
 }  // namespace heterollm

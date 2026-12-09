@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "dsa.h"
+#include "moe.h"
 #include "rag.h"
 #include "recurrent.h"
 #include "sparse_attention.h"
@@ -21,6 +22,7 @@ void register_library() {
         lib::rag::register_pipeline();
         lib::hmt::register_pipeline();
         lib::engram::register_pipeline();
+        lib::moe::register_pipeline();
     });
 }
 

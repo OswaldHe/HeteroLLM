@@ -4,6 +4,8 @@
  */
 #include <hip/hip_runtime.h>
 
+#include <cctype>
+
 #include <map>
 #include <memory>
 #include <string>
@@ -75,6 +77,14 @@ bool available() {
 }
 
 void install(int device) { UnifiedRuntime::get().set_handler(std::make_shared<HipHandler>(device)); }
+
+std::string pci_bus_id(int device) {
+    char id[64] = {};
+    if (hipDeviceGetPCIBusId(id, sizeof(id), device) != hipSuccess) return "";
+    std::string s(id);
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
 
 }  // namespace hip
 }  // namespace heterollm

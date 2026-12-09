@@ -124,6 +124,40 @@ private:
     int32_t sep_;
 };
 
+/// Cross-encoder reranker of 2-stage RAG: one transformer layer (single-head
+/// attention + ReLU FFN, residuals) over x = embed[tokens] + pos for
+/// tokens = [query; sep; document] truncated to max_len, mean pooling, score = pooled . ws.
+struct RerankWeights {
+    size_t vocab = 0, d = 0, max_len = 0;
+    std::vector<float> embed, pos, wqkv, wo, w1, w2, ws;  ///< [V,d] [L,d] [d,3d] [d,d] [d,4d] [4d,d] [d]
+    static RerankWeights from(const runtime::Params& p);
+    size_t floats() const;
+};
+
+/// Score of one (query, document) pair under the functional definition.
+float ref_rerank_score(const RerankWeights& w, const int32_t* q, size_t nq, const int32_t* doc, size_t nd, int32_t sep);
+
+/// ApplyMem of 2-stage RAG: rerank the retrieved candidates, keep the best `keep`
+/// (descending score, ties by retrieval rank), and build the prompt from them.
+class RerankPromptBuilder : public ApplyMem<Corpus, DocIds, NoData, QueryTokens, Prompt, RetMode::INDEX> {
+public:
+    RerankPromptBuilder(RerankWeights w, size_t keep, int32_t sep) : w_(std::move(w)), keep_(keep), sep_(sep) {
+        HETEROLLM_NATIVE_DENSE();
+    }
+
+protected:
+    void run_ref_kernel(const Corpus& c, const DocIds& ids, const QueryTokens& q, Prompt& out) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const Corpus& c, const DocIds& ids, const QueryTokens& q, Prompt& out) override;
+#endif
+
+private:
+    RerankWeights w_;
+    size_t keep_;
+    int32_t sep_;
+    std::shared_ptr<DeviceBuffer> dev_;  ///< reranker weights on the dense unit
+};
+
 /// Distinct query terms as a 65536-bit bitmap (terms >= 65536 are kept in `overflow`).
 struct QueryTermSet {
     std::vector<uint64_t> bits = std::vector<uint64_t>(65536 / 64, 0);
