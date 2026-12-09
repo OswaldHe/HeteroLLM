@@ -58,6 +58,9 @@ using vec16acc_t = tapa::vec_t<ap_int<42>, 16>;
 constexpr int TOK_PAR = 4;
 // Packed accumulator: TOK_PAR tokens x 16 rows per chain transfer
 using vec32acc_t = tapa::vec_t<ap_int<42>, 16 * TOK_PAR>;
+// Reduction chain element: one row group (4 rows x TOK_PAR tokens, index tok * 4 + row),
+// sent as the group completes (every 4 cycles): 672 bits instead of a 2688-bit row block.
+using chain_t = tapa::vec_t<ap_int<42>, 4 * TOK_PAR>;
 // Weight vectors per channel and HBM port: even vectors on port a, odd on port b.
 constexpr int KV_WEIGHT_VECS_PER_PORT = KV_WEIGHT_VECS_PER_CHANNEL / 2;
 // Table port h holds the table of head h (rows from 0) and of head h + 8 (rows from
@@ -243,19 +246,18 @@ void read_kv_proj_weights(
 // ============================================================================
 void seed_chain_zero(
     const int L,
-    tapa::ostream<vec32acc_t>& chain_out
+    tapa::ostream<chain_t>& chain_out
 ) {
-    vec32acc_t zero;
-    for (int k = 0; k < 16 * TOK_PAR; k++) {
+    chain_t zero;
+    for (int k = 0; k < 4 * TOK_PAR; k++) {
         #pragma HLS unroll
         zero[k] = 0;
     }
-    // One combined element per rb per TOK_PAR-token batch
-    for (int t = 0; t < L; t += TOK_PAR) {
-        for (int r = 0; r < KV_PROJ_ROWS_DIV_16; r++) {
-            #pragma HLS pipeline II=1
-            chain_out.write(zero);
-        }
+    // One element per row group per TOK_PAR-token batch
+    const int n = L / TOK_PAR * KV_PROJ_ROWS_DIV_16 * 4;
+    for (int i = 0; i < n; i++) {
+        #pragma HLS pipeline II=1
+        chain_out.write(zero);
     }
 }
 
@@ -278,8 +280,8 @@ void kv_projection(
     tapa::istream<vec16s_t>& kv_proj_weight_fifo_b,
     tapa::istream<vec16s_t>& embed_fifo_lo,
     tapa::istream<vec16s_t>& embed_fifo_hi,
-    tapa::istream<vec32acc_t>& prev_partial_fifo,
-    tapa::ostream<vec32acc_t>& next_partial_fifo
+    tapa::istream<chain_t>& prev_partial_fifo,
+    tapa::ostream<chain_t>& next_partial_fifo
 ) {
     // URAM weight cache: 163,840 x 64-bit (4 int16 packed per word)
     // cyclic factor=40 -> 40 banks; 2 consecutive rows use 8 distinct banks (no conflict)
@@ -311,8 +313,8 @@ void kv_projection(
     ap_int<16> embed_buf[TOK_PAR][KV_WEIGHT_COLS_PER_CHANNEL];
     #pragma HLS array_partition variable=embed_buf complete dim=0
 
-    ap_int<39> result_buf[TOK_PAR][16];
-    #pragma HLS array_partition variable=result_buf complete dim=0
+    ap_int<39> result[4 * TOK_PAR];  // this row group's sums, tok * 4 + row
+    #pragma HLS array_partition variable=result complete
 
     // partial[tok][row][col_partial]: TOK_PAR tokens, 4 rows, 32 column partials
     ap_int<35> partial[TOK_PAR][4][32];
@@ -408,22 +410,17 @@ void kv_projection(
                             #pragma HLS unroll
                             s4[k] = s3[k] + s3[k + 2];
                         }
-                        result_buf[tok][g * 4 + row] = (ap_int<39>)(s4[0] + s4[1]);
+                        result[tok * 4 + row] = (ap_int<39>)(s4[0] + s4[1]);
                     }
                 }
-                if (g == 3) {
-                    // Chain reduction: single packed read+write for TOK_PAR tokens
-                    vec32acc_t prev = prev_partial_fifo.read();
-                    vec32acc_t out;
-                    for (int tok = 0; tok < TOK_PAR; tok++) {
-                        #pragma HLS unroll
-                        for (int k = 0; k < 16; k++) {
-                            #pragma HLS unroll
-                            out[tok * 16 + k] = (ap_int<42>)result_buf[tok][k] + prev[tok * 16 + k];
-                        }
-                    }
-                    next_partial_fifo.write(out);
+                // Chain reduction for this row group: one 4-row x TOK_PAR element
+                chain_t prev = prev_partial_fifo.read();
+                chain_t out;
+                for (int k = 0; k < 4 * TOK_PAR; k++) {
+                    #pragma HLS unroll
+                    out[k] = (ap_int<42>)result[k] + prev[k];
                 }
+                next_partial_fifo.write(out);
             }
         }
     }
@@ -435,24 +432,33 @@ void kv_projection(
 // ============================================================================
 void acc_to_float(
     const int L,
-    tapa::istream<vec32acc_t>& acc_in,
+    tapa::istream<chain_t>& acc_in,
     tapa::ostreams<tapa::vec_t<float, 16>, TOK_PAR>& float_out
 ) {
-    // Each accumulator vector packs TOK_PAR tokens x 16 rows; token tok goes to float_out[tok].
-    const int total = L * KV_PROJ_ROWS_DIV_16 / TOK_PAR;
+    // Row groups g = 0..3 of each row block fill rows 4g..4g+3 of every token's
+    // line; the block's TOK_PAR lines go out after group 3.
+    tapa::vec_t<float, 16> lines[TOK_PAR];
+    #pragma HLS array_partition variable=lines complete dim=0
+    const int total = L / TOK_PAR * KV_PROJ_ROWS_DIV_16 * 4;
+    int g = 0;
     for (int i = 0; i < total; i++) {
         #pragma HLS pipeline II=1
-        #pragma HLS loop_tripcount min=320 max=81920
-        vec32acc_t acc = acc_in.read();
+        #pragma HLS loop_tripcount min=1280 max=327680
+        const chain_t acc = acc_in.read();
         for (int tok = 0; tok < TOK_PAR; tok++) {
             #pragma HLS unroll
-            tapa::vec_t<float, 16> out;
-            for (int k = 0; k < 16; k++) {
+            for (int row = 0; row < 4; row++) {
                 #pragma HLS unroll
-                out[k] = (float)acc[tok * 16 + k];
+                lines[tok][g * 4 + row] = (float)acc[tok * 4 + row];
             }
-            float_out[tok].write(out);
         }
+        if (g == 3) {
+            for (int tok = 0; tok < TOK_PAR; tok++) {
+                #pragma HLS unroll
+                float_out[tok].write(lines[tok]);
+            }
+        }
+        g = (g + 1) & 3;
     }
 }
 
@@ -569,7 +575,7 @@ void engram_fpga_top(
     // kv_chain[0]                  ← seed_chain_zero (zeros)
     // kv_chain[h+1]                ← kv_projection instance h
     // kv_chain[KV_WEIGHT_CHANNELS] → acc_to_float → write_kv_output
-    tapa::streams<vec32acc_t, KV_WEIGHT_CHANNELS + 1>
+    tapa::streams<chain_t, KV_WEIGHT_CHANNELS + 1>
         kv_chain("kv_chain");
 
     // ── Float streams: acc_to_float→[2]→write_kv_output (2 channels) ──
