@@ -242,18 +242,30 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   when no bitstream is given and XRT when given an `.xclbin`. The XRT path
   keeps memory-side buffers resident in HBM until their data version changes.
 
-  | Pipeline (`indexer="fpga"`) | Kernel | Fused stages | Constraints |
+  | Pipeline (`indexer="fpga"`) | Kernel | Fused stages | Design / constraints |
   | --- | --- | --- | --- |
-  | `dsa` | `dsa_indexer/indexer_top` | ComputeRel+Retrieval | 16 index heads, width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
-  | `bm25_rag` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | |
-  | `lserve` | `lserve/lserve_bound_top` (bound) or `lserve/indexer_lserve_long` (maxdot) | ComputeRel+Retrieval | |
+  | `dsa` (64 index heads) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens |
+  | `dsa` (16 index heads) | `dsa_indexer/indexer_top` (manual) | ComputeRel+Retrieval | width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
+  | `bm25_rag`, `bm25_rerank` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | precomputed: 16 document channels × 16 lanes, documents grouped by length |
+  | `lserve` | `lserve/lserve_bound_top` (bound) or `lserve/indexer_lserve_long` (maxdot) | ComputeRel+Retrieval | bound: 16 page channels, per-channel sorted top-64 and a final merge (canonical order) |
   | `seer_*`, `variant="int"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | d_gate 128, top-k ≤ 64 |
-  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
+  | `hmt` | `hmt/hmt_recall_top` | ComputeRel+Retrieval | keys over 4 channels, scores and two-pass softmax on chip, recall over 16 channels; d_key 128, d_model 4096 |
+  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
   | `moe` | `moe/moe_fpga_top` | ComputeRel+Retrieval+ApplyMem | hidden 7168, inter 2048, 256 experts, top-8 in 2 groups, zero dequant shifts; about 34 resident experts per half on the board |
 
-  The Engram GPU-FPGA plan of the paper runs the fused stage on DF and
-  ApplyMem on DENSE (`tests/hw/test_recurrent_hw.cpp`).
-  `tools/fpga_flow.sbatch` runs HLS, cosim and the v++ link without a board.
+  The GPU-FPGA plans of the paper run the fused stage on DF and the other
+  stages on DENSE. `tools/fpga_flow.sbatch` runs HLS, RTL cosim and the v++
+  link without a board; `tools/cosim_profile.sbatch` profiles each wrapper
+  against its `.xo`. In RTL co-simulation the stage time is the simulated kernel
+  time plus a launch overhead (`HETEROLLM_COSIM_LAUNCH_US`, default 15 us).
+- **GPU↔FPGA P2P.** With a deployment bitstream installed, DF buffers up to
+  `HETEROLLM_P2P_MAX_MB` (default 4 MB: queries, ids, outputs) are XRT p2p
+  buffers in U55C HBM, mapped for the host and registered with the GPU
+  (`hipHostRegister` with IoMemory). GPU↔FPGA transfers are then single DMAs,
+  and the DSA and HMT kernels use these buffers in place: their per-call ports
+  reach every HBM bank. Larger memory-side data is host-staged and packed once
+  per version into resident kernel buffers. `HETEROLLM_P2P=0` disables P2P.
+  `tests/hw/test_p2p_hw.cpp` checks both directions and measures bandwidth.
 - **Selecting devices from Python:**
   `hl.load("dsa", indexer="fpga", devices={"dense": "hip", "df": "tapa", "bitstream": "indexer.xclbin"})`,
   or `hl.init_devices(...)`. Native kernels only run when their real handler
