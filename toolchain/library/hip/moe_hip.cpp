@@ -2,12 +2,10 @@
  * @file moe_hip.cpp
  * @brief Native dense (HIP) kernels of the MoE pipeline. Compiled with hipcc
  *        when HIP=1. The router table and the grouped top-k are bit-identical
- *        to the functional definition (no FMA contraction); router scores use
- *        the GPU's expf (within a few ulp); expert FFNs are fp32 GEMMs (rocBLAS)
- *        on tokens grouped by expert (within float rounding).
+ *        to the functional definition (no FMA contraction); router scores and
+ *        expert FFNs use the GPU's expf (within a few ulp).
  */
 #include <hip/hip_runtime.h>
-#include <rocblas/rocblas.h>
 
 #include <cmath>
 
@@ -119,54 +117,49 @@ __global__ void grouped_topk(const float* s, int32_t* ids, float* w, int N, int 
     for (int i = 0; i < K; ++i) tw[i] = __fmul_rn(tw[i], scale_w);
 }
 
-rocblas_handle blas() {
-    static thread_local rocblas_handle h = [] {
-        rocblas_handle r;
-        if (rocblas_create_handle(&r) != rocblas_status_success) throw Error("rocblas_create_handle failed");
-        return r;
-    }();
-    return h;
+__global__ void slot_map(const int32_t* expert_ids, int R, int E, int32_t* slot) {
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < E) slot[e] = -1;
+    __syncthreads();  // single block (E <= 1024 checked by the caller)
+    for (int r = threadIdx.x; r < R; r += blockDim.x) slot[expert_ids[r]] = r;
 }
 
-/// Row-major C[n, m] = A[n, k] W[m, k]^T (W row-major), i.e. column-major C^T = W^T' A^T'.
-void gemm_nt(const float* A, const float* W, float* C, int n, int m, int k) {
-    const float one = 1.0f, zero = 0.0f;
-    if (rocblas_sgemm(blas(), rocblas_operation_transpose, rocblas_operation_none, m, n, k, &one, W, k, A, k, &zero, C, m) !=
-        rocblas_status_success)
-        throw Error("rocblas_sgemm(moe) failed");
-}
-
-__global__ void int16_to_float(const int16_t* in, float* out, size_t n) {
-    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < n) out[i] = static_cast<float>(in[i]);
-}
-
-// [W1_r; W3_r] of every resident expert r: [R, 2I, H].
-__global__ void stack_w13(const int16_t* w1, const int16_t* w3, float* out, size_t R, size_t I, size_t H) {
-    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= R * 2 * I * H) return;
-    const size_t r = i / (2 * I * H), row = (i / H) % (2 * I), col = i % H;
-    out[i] = static_cast<float>(row < I ? w1[(r * I + row) * H + col] : w3[(r * I + row - I) * H + col]);
-}
-
-// Row p of the grouped batch: token pair_tok[p]'s int16 hidden state as floats.
-__global__ void gather_x(const int16_t* x, const int32_t* pair_tok, float* xg, int P, int H) {
-    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= static_cast<size_t>(P) * H) return;
-    xg[i] = static_cast<float>(x[static_cast<size_t>(pair_tok[i / H]) * H + i % H]);
-}
-
-// One block per pair: silu(f1) f3 from [f1 | f3] sums, then the dynamic int16 quantization (as floats).
-__global__ void swiglu_quant(const float* g13, const float* dq, const float* xs, float* iq, float* is, int I) {
-    __shared__ float sh[256];
-    const float* g = g13 + static_cast<size_t>(blockIdx.x) * 2 * I;
-    float* q = iq + static_cast<size_t>(blockIdx.x) * I;
-    float m = 0.0f;
-    for (int r = threadIdx.x; r < I; r += blockDim.x) {
-        const float f1 = g[r] * dq[0] * *xs + dq[1], f3 = g[I + r] * dq[2] * *xs + dq[3];
-        q[r] = f1 * sigmoid_dev(f1) * f3;
-        m = fmaxf(m, fabsf(q[r]));
+// One wavefront per (token, slot k, intermediate row): silu(f1) * f3 (0 for non-resident experts).
+__global__ void ffn_inter(const int16_t* x, const int16_t* w1, const int16_t* w3, const int32_t* ids, const int32_t* slot,
+                          const float* dq, const float* xs, float* inter, int N, int K, int I, int H) {
+    const size_t idx = static_cast<size_t>(blockIdx.x) * (blockDim.x / kWave) + threadIdx.x / kWave;
+    const int lane = threadIdx.x % kWave;
+    if (idx >= static_cast<size_t>(N) * K * I) return;
+    const int r = static_cast<int>(idx % I);
+    const size_t tk = idx / I;
+    const int t = static_cast<int>(tk / K);
+    const int rel = slot[ids[tk]];
+    if (rel < 0) return;
+    const int16_t* xt = x + static_cast<size_t>(t) * H;
+    const int16_t* a = w1 + (static_cast<size_t>(rel) * I + r) * H;
+    const int16_t* c = w3 + (static_cast<size_t>(rel) * I + r) * H;
+    long long acc1 = 0, acc3 = 0;
+    for (int d = lane; d < H; d += kWave) {
+        acc1 += static_cast<int>(xt[d]) * static_cast<int>(a[d]);
+        acc3 += static_cast<int>(xt[d]) * static_cast<int>(c[d]);
     }
+    for (int off = kWave / 2; off > 0; off >>= 1) {
+        acc1 += __shfl_down(acc1, off, kWave);
+        acc3 += __shfl_down(acc3, off, kWave);
+    }
+    if (lane == 0) {
+        const float f1 = __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(acc1), dq[0]), *xs), dq[1]);
+        const float f3 = __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(acc3), dq[2]), *xs), dq[3]);
+        inter[idx] = __fmul_rn(__fmul_rn(f1, sigmoid_dev(f1)), f3);
+    }
+}
+
+// One block per (token, slot k): dynamic int16 quantization of the intermediate activations.
+__global__ void ffn_quant(const float* inter, int16_t* iq, float* is, int I) {
+    __shared__ float sh[256];
+    const float* v = inter + static_cast<size_t>(blockIdx.x) * I;
+    float m = 0.0f;
+    for (int i = threadIdx.x; i < I; i += blockDim.x) m = fmaxf(m, fabsf(v[i]));
     sh[threadIdx.x] = m;
     __syncthreads();
     for (int s = blockDim.x / 2; s > 0; s >>= 1) {
@@ -174,22 +167,31 @@ __global__ void swiglu_quant(const float* g13, const float* dq, const float* xs,
         __syncthreads();
     }
     const float scale = sh[0] > 0.0f ? __fdiv_rn(sh[0], 32767.0f) : 1.0f, inv = __fdiv_rn(1.0f, scale);
-    for (int r = threadIdx.x; r < I; r += blockDim.x) q[r] = static_cast<float>(quant_dev(q[r], inv));
+    for (int i = threadIdx.x; i < I; i += blockDim.x) iq[static_cast<size_t>(blockIdx.x) * I + i] = quant_dev(v[i], inv);
     if (threadIdx.x == 0) is[blockIdx.x] = scale;
 }
 
-// y[t, h] = sum over t's selected resident experts, in selection order, of w (f2 dq4 is + dq5).
-__global__ void combine(const float* f2, const float* is, const int32_t* pair_of, const float* rw, const float* dq,
-                        float* y, int N, int K, int H) {
-    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= static_cast<size_t>(N) * H) return;
-    const int t = static_cast<int>(i / H), h = static_cast<int>(i % H);
+// One wavefront per (token, output row): sum over the selected resident experts, in order.
+__global__ void ffn_out(const int16_t* iq, const float* is, const int16_t* w2, const int32_t* ids, const int32_t* slot,
+                        const float* rw, const float* dq, float* y, int N, int K, int H, int I) {
+    const size_t idx = static_cast<size_t>(blockIdx.x) * (blockDim.x / kWave) + threadIdx.x / kWave;
+    const int lane = threadIdx.x % kWave;
+    if (idx >= static_cast<size_t>(N) * H) return;
+    const int t = static_cast<int>(idx / H), r = static_cast<int>(idx % H);
     float out = 0.0f;
     for (int k = 0; k < K; ++k) {
-        const int p = pair_of[t * K + k];
-        if (p >= 0) out += rw[t * K + k] * (f2[static_cast<size_t>(p) * H + h] * dq[4] * is[p] + dq[5]);
+        const size_t tk = static_cast<size_t>(t) * K + k;
+        const int rel = slot[ids[tk]];
+        if (rel < 0) continue;
+        const int16_t* q = iq + tk * I;
+        const int16_t* o = w2 + (static_cast<size_t>(rel) * H + r) * I;
+        long long acc = 0;
+        for (int c = lane; c < I; c += kWave) acc += static_cast<int>(q[c]) * static_cast<int>(o[c]);
+        for (int off = kWave / 2; off > 0; off >>= 1) acc += __shfl_down(acc, off, kWave);
+        acc = __shfl(acc, 0, kWave);
+        out = __fadd_rn(out, __fmul_rn(rw[tk], __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(acc), dq[4]), is[tk]), dq[5])));
     }
-    y[i] = out;
+    if (lane == 0) y[idx] = out;
 }
 
 }  // namespace
@@ -231,74 +233,24 @@ void GroupedTopK::run_dense_kernel(const RouterScore& s, ExpertSel& sel) {
 
 void ExpertFFN::run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
     const size_t H = b.hidden(), I = b.inter(), N = x.tokens(), K = sel.dim(1), E = b.experts(), R = b.resident();
-    if (b.version() != version_) {  // fp32 copies of the resident weights, kept until the bank changes
-        auto& dev = UnifiedRuntime::get().handler(Location::DENSE);
-        w13_ = dev.allocate(R * 2 * I * H * sizeof(float));
-        w2_ = dev.allocate(R * H * I * sizeof(float));
-        stack_w13<<<grid(R * 2 * I * H), 256>>>(b.data(here()), b.field_data<int16_t>(1, here()),
-                                                 static_cast<float*>(w13_->data()), R, I, H);
-        int16_to_float<<<grid(R * H * I), 256>>>(b.field_data<int16_t>(2, here()), static_cast<float*>(w2_->data()), R * H * I);
-        check(hipGetLastError(), "moe weights");
-        std::vector<int32_t> ids(R);
-        check(hipMemcpy(ids.data(), b.field_data<int32_t>(3, here()), R * sizeof(int32_t), hipMemcpyDeviceToHost), "hipMemcpy");
-        slot_.assign(E, -1);
-        for (size_t r = 0; r < R; ++r) slot_.at(static_cast<size_t>(ids[r])) = static_cast<int32_t>(r);
-        version_ = b.version();
-    }
+    if (E > 1024) throw NotImplementedError("moe HIP kernels: at most 1024 experts");
     y.resize({N, H});
-    // Group the (token, slot) pairs by resident expert.
-    std::vector<int32_t> sel_ids(N * K);
-    check(hipMemcpy(sel_ids.data(), sel.data(here()), sel_ids.size() * sizeof(int32_t), hipMemcpyDeviceToHost), "hipMemcpy");
-    std::vector<std::vector<int32_t>> by_expert(R);
-    for (size_t tk = 0; tk < N * K; ++tk) {
-        const int32_t r = slot_.at(static_cast<size_t>(sel_ids[tk]));
-        if (r >= 0) by_expert[r].push_back(static_cast<int32_t>(tk));
-    }
-    std::vector<int32_t> pair_tok, pair_of(N * K, -1), start(R + 1, 0);
-    for (size_t r = 0; r < R; ++r) {
-        start[r] = static_cast<int32_t>(pair_tok.size());
-        for (int32_t tk : by_expert[r]) {
-            pair_of[tk] = static_cast<int32_t>(pair_tok.size());
-            pair_tok.push_back(tk / static_cast<int32_t>(K));
-        }
-    }
-    start[R] = static_cast<int32_t>(pair_tok.size());
-    const int P = static_cast<int>(pair_tok.size());
-    auto* d_pair_of = static_cast<int32_t*>(scratch(0, N * K * sizeof(int32_t)));
-    check(hipMemcpy(d_pair_of, pair_of.data(), N * K * sizeof(int32_t), hipMemcpyHostToDevice), "hipMemcpy");
-    float* f2 = nullptr;
-    float* is = nullptr;
-    if (P > 0) {
-        // One scratch block: pair tokens | xg [P, H] | g13 [P, 2I] | iq [P, I] | f2 [P, H] | is [P].
-        const size_t floats = static_cast<size_t>(P) * (H + 2 * I + I + H + 1);
-        auto* base = static_cast<char*>(scratch(1, P * sizeof(int32_t) + floats * sizeof(float) + 256));
-        auto* d_tok = reinterpret_cast<int32_t*>(base);
-        float* xg = reinterpret_cast<float*>(base + ((P * sizeof(int32_t) + 255) / 256) * 256);
-        float* g13 = xg + static_cast<size_t>(P) * H;
-        float* iq = g13 + static_cast<size_t>(P) * 2 * I;
-        f2 = iq + static_cast<size_t>(P) * I;
-        is = f2 + static_cast<size_t>(P) * H;
-        check(hipMemcpy(d_tok, pair_tok.data(), P * sizeof(int32_t), hipMemcpyHostToDevice), "hipMemcpy");
-        gather_x<<<grid(static_cast<size_t>(P) * H), 256>>>(x.field_data<int16_t>(1, here()), d_tok, xg, P, static_cast<int>(H));
-        const float* w13 = static_cast<const float*>(w13_->data());
-        const float* w2 = static_cast<const float*>(w2_->data());
-        for (size_t r = 0; r < R; ++r) {
-            const int n = start[r + 1] - start[r];
-            if (n == 0) continue;
-            gemm_nt(xg + static_cast<size_t>(start[r]) * H, w13 + r * 2 * I * H, g13 + static_cast<size_t>(start[r]) * 2 * I, n,
-                    static_cast<int>(2 * I), static_cast<int>(H));
-        }
-        swiglu_quant<<<static_cast<unsigned>(P), 256>>>(g13, b.field_data<float>(6, here()), x.field_data<float>(2, here()),
-                                                        iq, is, static_cast<int>(I));
-        for (size_t r = 0; r < R; ++r) {
-            const int n = start[r + 1] - start[r];
-            if (n == 0) continue;
-            gemm_nt(iq + static_cast<size_t>(start[r]) * I, w2 + r * H * I, f2 + static_cast<size_t>(start[r]) * H, n,
-                    static_cast<int>(H), static_cast<int>(I));
-        }
-    }
-    combine<<<grid(N * H), 256>>>(f2, is, d_pair_of, sel.field_data<float>(1, here()), b.field_data<float>(6, here()),
-                                  y.data(here()), static_cast<int>(N), static_cast<int>(K), static_cast<int>(H));
+    auto* slot = static_cast<int32_t*>(scratch(0, E * sizeof(int32_t)));
+    auto* inter = static_cast<float*>(scratch(1, N * K * I * sizeof(float)));
+    auto* iq = static_cast<int16_t*>(scratch(2, N * K * I * sizeof(int16_t)));
+    auto* is = static_cast<float*>(scratch(3, N * K * sizeof(float)));
+    slot_map<<<1, 1024>>>(b.field_data<int32_t>(3, here()), static_cast<int>(R), static_cast<int>(E), slot);
+    const float* dq = b.field_data<float>(6, here());
+    const int32_t* ids = sel.data(here());
+    check(hipMemset(inter, 0, N * K * I * sizeof(float)), "hipMemset");
+    ffn_inter<<<grid(N * K * I, 4), 4 * kWave>>>(x.field_data<int16_t>(1, here()), b.data(here()),
+                                                 b.field_data<int16_t>(1, here()), ids, slot, dq,
+                                                 x.field_data<float>(2, here()), inter, static_cast<int>(N),
+                                                 static_cast<int>(K), static_cast<int>(I), static_cast<int>(H));
+    ffn_quant<<<static_cast<unsigned>(N * K), 256>>>(inter, iq, is, static_cast<int>(I));
+    ffn_out<<<grid(N * H, 4), 4 * kWave>>>(iq, is, b.field_data<int16_t>(2, here()), ids, slot,
+                                           sel.field_data<float>(1, here()), dq, y.data(here()), static_cast<int>(N),
+                                           static_cast<int>(K), static_cast<int>(H), static_cast<int>(I));
     check(hipGetLastError(), "expert ffn");
 }
 

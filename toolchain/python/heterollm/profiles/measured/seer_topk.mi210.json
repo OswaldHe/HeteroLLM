@@ -14,7 +14,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 6.725e-05
+   "seconds": 5.1779999999999996e-05
   },
   {
    "stage": "prepare_mem",
@@ -22,7 +22,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 8.413e-05
+   "seconds": 8.0725e-05
   },
   {
    "stage": "prepare_mem",
@@ -30,7 +30,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.00022637
+   "seconds": 0.00022268399999999998
   },
   {
    "stage": "apply_mem",
@@ -38,7 +38,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 6.822550000000001e-05
+   "seconds": 0.0011921635000000002
   },
   {
    "stage": "apply_mem",
@@ -46,7 +46,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 6.7405e-05
+   "seconds": 0.001187994
   },
   {
    "stage": "apply_mem",
@@ -54,7 +54,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 6.7195e-05
+   "seconds": 0.0011853279999999998
   },
   {
    "stage": "compute_rel",
@@ -62,7 +62,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 2.4920000000000002e-05
+   "seconds": 8.233449999999998e-05
   },
   {
    "stage": "compute_rel",
@@ -70,7 +70,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 2.5994999999999998e-05
+   "seconds": 0.000255969
   },
   {
    "stage": "compute_rel",
@@ -78,7 +78,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 2.866e-05
+   "seconds": 0.0009326145
   },
   {
    "stage": "retrieval",
@@ -86,7 +86,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 3.778e-05
+   "seconds": 3.853e-05
   },
   {
    "stage": "retrieval",
@@ -94,7 +94,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 3.6055499999999994e-05
+   "seconds": 3.640999999999999e-05
   },
   {
    "stage": "retrieval",
@@ -102,7 +102,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 4.41105e-05
+   "seconds": 4.53045e-05
   }
  ],
  "energy": [
@@ -116,18 +116,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.00014590049433723843,
+   "forward_s": 0.0013556577882904426,
    "busy_s": {
-    "dense": 0.0001309255
+    "dense": 0.0013130280000000002
    },
    "power_w": {
-    "dense": 67.61783439490446
+    "dense": 60.98717948717949
    },
    "idle_w": {
-    "dense": 81.56060606060606
+    "dense": 61.80808080808081
    },
    "energy_j": {
-    "dense": 0.009865475464230085
+    "dense": 0.082677744857662
    }
   },
   {
@@ -140,18 +140,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.00014905210770189083,
+   "forward_s": 0.0015189023982656539,
    "busy_s": {
-    "dense": 0.00012945549999999998
+    "dense": 0.0014803729999999999
    },
    "power_w": {
-    "dense": 69.7515923566879
+    "dense": 64.72340425531915
    },
    "idle_w": {
-    "dense": 81.56060606060606
+    "dense": 61.80808080808081
    },
    "energy_j": {
-    "dense": 0.010396621856327429
+    "dense": 0.09830853394732168
    }
   },
   {
@@ -164,18 +164,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.00016462187548066664,
+   "forward_s": 0.0022034769453157543,
    "busy_s": {
-    "dense": 0.0001399655
+    "dense": 0.002163247
    },
    "power_w": {
-    "dense": 68.11612903225806
+    "dense": 62.53333333333333
    },
    "idle_w": {
-    "dense": 81.56060606060606
+    "dense": 61.80808080808081
    },
    "energy_j": {
-    "dense": 0.011213404911773408
+    "dense": 0.13779075831374515
    }
   }
  ]

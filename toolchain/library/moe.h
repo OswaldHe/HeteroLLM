@@ -134,14 +134,7 @@ public:
 protected:
     void run_ref_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
 #ifdef HETEROLLM_WITH_HIP
-    /// Tokens grouped by expert, rocBLAS fp32 GEMMs on cached fp32 copies of the
-    /// resident weights (exact int16 values; sums within float rounding of the definition).
     void run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
-
-private:
-    std::shared_ptr<DeviceBuffer> w13_, w2_;  ///< [R, 2I, H] (W1 rows, then W3 rows), [R, H, I]
-    std::vector<int32_t> slot_;               ///< resident slot of every expert id (-1: not resident)
-    uint64_t version_ = ~0ull;
 #endif
 };
 

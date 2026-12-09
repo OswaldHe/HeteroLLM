@@ -12,7 +12,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.030398633999999997
+   "seconds": 0.0031442939999999997
   },
   {
    "stage": "prepare_mem",
@@ -20,7 +20,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.016918282
+   "seconds": 0.01675522
   },
   {
    "stage": "apply_mem",
@@ -28,7 +28,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.000632132
+   "seconds": 0.0006392409999999999
   },
   {
    "stage": "apply_mem",
@@ -36,7 +36,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.0007022065
+   "seconds": 0.0006706965
   },
   {
    "stage": "compute_rel",
@@ -44,7 +44,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 9.3205e-05
+   "seconds": 0.00030730799999999995
   },
   {
    "stage": "compute_rel",
@@ -52,7 +52,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.0005489665
+   "seconds": 0.0036965055
   },
   {
    "stage": "retrieval",
@@ -60,7 +60,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 8.727000000000001e-05
+   "seconds": 8.791499999999999e-05
   },
   {
    "stage": "retrieval",
@@ -68,7 +68,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.0003508455
+   "seconds": 0.0003517685
   }
  ],
  "energy": [
@@ -82,18 +82,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0008698276293189096,
+   "forward_s": 0.00111163183683368,
    "busy_s": {
-    "dense": 0.0008126069999999999
+    "dense": 0.001034464
    },
    "power_w": {
-    "dense": 101.49673202614379
+    "dense": 111.13725490196079
    },
    "idle_w": {
-    "dense": 118.58080808080808
+    "dense": 102.84848484848484
    },
    "energy_j": {
-    "dense": 0.0882846618019173
+    "dense": 0.12354371080731956
    }
   },
   {
@@ -106,18 +106,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0016022278183193276,
+   "forward_s": 0.004439011577701902,
    "busy_s": {
-    "dense": 0.0016020185
+    "dense": 0.0047189705
    },
    "power_w": {
-    "dense": 131.91666666666666
+    "dense": 151.76842105263157
    },
    "idle_w": {
-    "dense": 118.58080808080808
+    "dense": 102.84848484848484
    },
    "energy_j": {
-    "dense": 0.2113605530332913
+    "dense": 0.6737017781821686
    }
   }
  ]

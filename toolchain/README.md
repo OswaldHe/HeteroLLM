@@ -229,11 +229,8 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   (`library/hip/*.cpp`). Integer and quantization stages avoid FMA
   contraction, so they are bit-identical to the functional definition:
   int16 indices, lightning indexer, page bounds, BM25 index and scores,
-  hashes, the MoE router table and top-k. Stages with `exp` or float GEMMs
-  match to float rounding. These include the HMT scores and recall (rocBLAS
-  `sgemv`), the MoE expert FFNs (grouped fp32 GEMMs), the reranker, and the
-  Engram projection. The Engram projection is an fp32 GEMM on int16 values,
-  exact while partial sums stay below 2^24.
+  hashes, the Engram projection, the MoE router table and top-k. Stages
+  with `exp` or float GEMMs match to float rounding.
   - DSA: rocBLAS key projection, then RoPE and int16; register-blocked int16
     lightning indexer; stable radix-sort top-k, shared by every float
     `TopKRetrieval`; gather, then rocBLAS sparse attention.

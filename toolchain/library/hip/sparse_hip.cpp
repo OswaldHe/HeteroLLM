@@ -5,9 +5,7 @@
  */
 #include <hip/hip_runtime.h>
 #include <hipcub/hipcub.hpp>
-#include <rocblas/rocblas.h>
 
-#include <algorithm>
 #include <climits>
 #include <cmath>
 
@@ -92,97 +90,64 @@ __device__ float block_reduce(float v, float* scratch, bool is_max) {
 }
 
 // Single block: scaled gate scores of every key block, then softmax.
-// Block-sparse attention over the rows of the selected blocks, in four passes:
-// logits (one wavefront per row), softmax statistics, partial weighted sums of
-// V over 64-row chunks, and their reduction.
-constexpr int kAttnChunk = 64;
-
-__device__ inline int attn_row(const int32_t* blocks, int bs, int i) { return blocks[i / bs] * bs + i % bs; }
-
-__global__ void attn_logits(const float* q, const float* K, int L, int D, const int32_t* blocks, int bs, int R,
-                            float* logit) {
-    const int i = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave, lane = threadIdx.x % kWave;
-    if (i >= R) return;
-    const int r = attn_row(blocks, bs, i);
-    if (r >= L) {
-        if (lane == 0) logit[i] = -INFINITY;
-        return;
-    }
-    float acc = 0.0f;
-    for (int d = lane; d < D; d += kWave) acc += q[d] * K[static_cast<size_t>(r) * D + d];
-    for (int off = kWave / 2; off > 0; off >>= 1) acc += __shfl_down(acc, off, kWave);
-    if (lane == 0) logit[i] = acc / sqrtf(static_cast<float>(D));
-}
-
-__global__ void attn_stats(const float* logit, int R, float* stats) {
+__global__ void gate_softmax(const float* g, const float* qg, float* out, int N, int dg) {
     __shared__ float scratch[16];
+    const float scale = 1.0f / sqrtf(static_cast<float>(dg));
     float mx = -INFINITY;
-    for (int i = threadIdx.x; i < R; i += blockDim.x) mx = fmaxf(mx, logit[i]);
-    mx = block_reduce(mx, scratch, true);
-    float sum = 0.0f;
-    for (int i = threadIdx.x; i < R; i += blockDim.x) sum += logit[i] == -INFINITY ? 0.0f : expf(logit[i] - mx);
-    sum = block_reduce(sum, scratch, false);
-    if (threadIdx.x == 0) {
-        stats[0] = mx;
-        stats[1] = sum;
-    }
-}
-
-__global__ void attn_partial(const float* logit, const float* V, int L, int D, const int32_t* blocks, int bs, int R,
-                             const float* stats, float* partial) {
-    const int g = blockIdx.x, end = min(R, (g + 1) * kAttnChunk);
-    for (int d = threadIdx.x; d < D; d += blockDim.x) {
+    for (int n = threadIdx.x; n < N; n += blockDim.x) {
         float acc = 0.0f;
-        for (int i = g * kAttnChunk; i < end; ++i) {
-            const int r = attn_row(blocks, bs, i);
-            if (r < L) acc += expf(logit[i] - stats[0]) * V[static_cast<size_t>(r) * D + d];
-        }
-        partial[static_cast<size_t>(g) * D + d] = acc;
+        for (int d = 0; d < dg; ++d) acc += qg[d] * g[static_cast<size_t>(n) * dg + d];
+        out[n] = acc * scale;
+        mx = fmaxf(mx, out[n]);
     }
-}
-
-__global__ void attn_reduce(const float* partial, int G, int D, const float* stats, float* out) {
-    const int d = blockIdx.x * blockDim.x + threadIdx.x;
-    if (d >= D) return;
-    float acc = 0.0f;
-    for (int g = 0; g < G; ++g) acc += partial[static_cast<size_t>(g) * D + d];
-    out[d] = stats[1] > 0.0f ? acc / stats[1] : 0.0f;  // no selected rows: zeros, like the reference
-}
-
-/// Device scratch reused across calls (grows on demand).
-float* attn_scratch(size_t floats) {
-    static thread_local float* p = nullptr;
-    static thread_local size_t cap = 0;
-    if (floats > cap) {
-        if (p) check(hipFree(p), "hipFree(attn scratch)");
-        check(hipMalloc(&p, floats * sizeof(float)), "hipMalloc(attn scratch)");
-        cap = floats;
-    }
-    return p;
-}
-
-rocblas_handle blas() {
-    static thread_local rocblas_handle h = [] {
-        rocblas_handle r;
-        if (rocblas_create_handle(&r) != rocblas_status_success) throw Error("rocblas_create_handle failed");
-        return r;
-    }();
-    return h;
-}
-
-// One block: in-place softmax.
-__global__ void softmax_inplace(float* v, int N) {
-    __shared__ float scratch[16];
-    float mx = -INFINITY;
-    for (int n = threadIdx.x; n < N; n += blockDim.x) mx = fmaxf(mx, v[n]);
     mx = block_reduce(mx, scratch, true);
     float sum = 0.0f;
     for (int n = threadIdx.x; n < N; n += blockDim.x) {
-        v[n] = expf(v[n] - mx);
-        sum += v[n];
+        out[n] = expf(out[n] - mx);
+        sum += out[n];
     }
     sum = block_reduce(sum, scratch, false);
-    for (int n = threadIdx.x; n < N; n += blockDim.x) v[n] /= sum;
+    for (int n = threadIdx.x; n < N; n += blockDim.x) out[n] /= sum;
+}
+
+// Single block: logits over the rows of the selected blocks, softmax, weighted sum of values.
+__global__ void block_attention(const float* q, const float* K, const float* V, int L, int D, const int32_t* blocks,
+                                int nblocks, int bs, float* out) {
+    extern __shared__ float sm[];
+    float* qs = sm;            // [D]
+    float* p = sm + D;         // [nblocks * bs]
+    float* scratch = p + nblocks * bs;
+    const int R = nblocks * bs;
+    for (int d = threadIdx.x; d < D; d += blockDim.x) qs[d] = q[d];
+    __syncthreads();
+    const float scale = 1.0f / sqrtf(static_cast<float>(D));
+    float mx = -INFINITY;
+    for (int i = threadIdx.x; i < R; i += blockDim.x) {
+        const int r = blocks[i / bs] * bs + i % bs;
+        float acc = -INFINITY;
+        if (r < L) {
+            acc = 0.0f;
+            for (int d = 0; d < D; ++d) acc += qs[d] * K[static_cast<size_t>(r) * D + d];
+            acc *= scale;
+        }
+        p[i] = acc;
+        mx = fmaxf(mx, acc);
+    }
+    mx = block_reduce(mx, scratch, true);
+    float sum = 0.0f;
+    for (int i = threadIdx.x; i < R; i += blockDim.x) {
+        p[i] = (p[i] == -INFINITY) ? 0.0f : expf(p[i] - mx);
+        sum += p[i];
+    }
+    sum = block_reduce(sum, scratch, false);
+    for (int d = threadIdx.x; d < D; d += blockDim.x) {
+        float acc = 0.0f;
+        for (int i = 0; i < R; ++i) {
+            const int r = blocks[i / bs] * bs + i % bs;
+            if (r < L) acc += p[i] * V[static_cast<size_t>(r) * D + d];
+        }
+        out[d] = sum > 0.0f ? acc / sum : 0.0f;  // no selected rows: zeros, like the reference
+    }
 }
 
 struct AtLeast {
@@ -223,21 +188,9 @@ void hip_copy(void* dst, const void* src, size_t bytes) {
 
 void hip_block_attention(const float* q, const float* keys, const float* values, size_t len, size_t d,
                          const int32_t* blocks, size_t nblocks, size_t block_size, float* out) {
-    const int R = static_cast<int>(nblocks * block_size), D = static_cast<int>(d);
-    const int G = std::max(1, (R + kAttnChunk - 1) / kAttnChunk);
-    float* logit = attn_scratch(static_cast<size_t>(R) + 2 + static_cast<size_t>(G) * D);
-    float* stats = logit + R;
-    float* partial = stats + 2;
-    if (R > 0) {
-        attn_logits<<<(R + 3) / 4, 4 * kWave>>>(q, keys, static_cast<int>(len), D, blocks, static_cast<int>(block_size), R,
-                                                logit);
-        attn_stats<<<1, 1024>>>(logit, R, stats);
-        attn_partial<<<G, std::min(D, 256)>>>(logit, values, static_cast<int>(len), D, blocks, static_cast<int>(block_size),
-                                              R, stats, partial);
-        attn_reduce<<<(D + 255) / 256, 256>>>(partial, G, D, stats, out);
-    } else {
-        check(hipMemset(out, 0, d * sizeof(float)), "hipMemset(attention)");
-    }
+    const size_t shmem = (d + nblocks * block_size + 16) * sizeof(float);
+    block_attention<<<1, 256, shmem>>>(q, keys, values, static_cast<int>(len), static_cast<int>(d), blocks,
+                                       static_cast<int>(nblocks), static_cast<int>(block_size), out);
     check(hipGetLastError(), "block_attention");
 }
 
@@ -316,14 +269,9 @@ void GateKeyBuilder::run_dense_kernel(const KVCache& kv, GateKeys& g) {
 void GateScore::run_dense_kernel(const GateKeys& g, const SeerQuery& q, BlockScore& s) {
     const size_t N = g.dim(0), Dg = g.dim(1);
     s.resize({N});
-    // s = softmax(G q / sqrt(dg)): row-major G [N, dg] is column-major [dg, N].
-    const float scale = 1.0f / std::sqrt(static_cast<float>(Dg)), zero = 0.0f;
-    if (rocblas_sgemv(blas(), rocblas_operation_transpose, static_cast<rocblas_int>(Dg), static_cast<rocblas_int>(N), &scale,
-                      g.data(here()), static_cast<rocblas_int>(Dg), q.field_data<float>(1, here()), 1, &zero,
-                      s.data(here()), 1) != rocblas_status_success)
-        throw Error("rocblas_sgemv(gate scores) failed");
-    softmax_inplace<<<1, 1024>>>(s.data(here()), static_cast<int>(N));
-    check(hipGetLastError(), "gate softmax");
+    gate_softmax<<<1, 1024>>>(g.data(here()), q.field_data<float>(1, here()), s.data(here()), static_cast<int>(N),
+                              static_cast<int>(Dg));
+    check(hipGetLastError(), "gate_softmax");
 }
 
 // ---- variant=int: no FMA contraction or reordering, so the int16 gate keys

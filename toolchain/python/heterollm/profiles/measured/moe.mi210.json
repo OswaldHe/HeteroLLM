@@ -11,7 +11,7 @@
    "env": {
     "tokens": 1
    },
-   "seconds": 0.0007291559999999999
+   "seconds": 0.000750032
   },
   {
    "stage": "prepare_mem",
@@ -19,7 +19,7 @@
    "env": {
     "tokens": 16
    },
-   "seconds": 0.0007636359999999999
+   "seconds": 0.0007202119999999999
   },
   {
    "stage": "prepare_mem",
@@ -27,7 +27,7 @@
    "env": {
     "tokens": 128
    },
-   "seconds": 0.000781956
+   "seconds": 0.000722802
   },
   {
    "stage": "prepare_mem",
@@ -35,7 +35,7 @@
    "env": {
     "tokens": 512
    },
-   "seconds": 0.000756766
+   "seconds": 0.000730192
   },
   {
    "stage": "apply_mem",
@@ -43,7 +43,7 @@
    "env": {
     "tokens": 1
    },
-   "seconds": 0.0003153335
+   "seconds": 0.00018076499999999997
   },
   {
    "stage": "apply_mem",
@@ -51,7 +51,7 @@
    "env": {
     "tokens": 16
    },
-   "seconds": 0.002529246
+   "seconds": 0.001676284
   },
   {
    "stage": "apply_mem",
@@ -59,7 +59,7 @@
    "env": {
     "tokens": 128
    },
-   "seconds": 0.00634176
+   "seconds": 0.014714425500000001
   },
   {
    "stage": "apply_mem",
@@ -67,7 +67,7 @@
    "env": {
     "tokens": 512
    },
-   "seconds": 0.008215985
+   "seconds": 0.058061462499999994
   },
   {
    "stage": "compute_rel",
@@ -75,7 +75,7 @@
    "env": {
     "tokens": 1
    },
-   "seconds": 6.600999999999999e-05
+   "seconds": 6.2075e-05
   },
   {
    "stage": "compute_rel",
@@ -83,7 +83,7 @@
    "env": {
     "tokens": 16
    },
-   "seconds": 0.00010919949999999999
+   "seconds": 0.00011018
   },
   {
    "stage": "compute_rel",
@@ -91,7 +91,7 @@
    "env": {
     "tokens": 128
    },
-   "seconds": 0.000470753
+   "seconds": 0.00047680600000000003
   },
   {
    "stage": "compute_rel",
@@ -99,7 +99,7 @@
    "env": {
     "tokens": 512
    },
-   "seconds": 0.0017834650000000001
+   "seconds": 0.0018127899999999999
   },
   {
    "stage": "retrieval",
@@ -107,7 +107,7 @@
    "env": {
     "tokens": 1
    },
-   "seconds": 0.0002369635
+   "seconds": 0.00023455099999999997
   },
   {
    "stage": "retrieval",
@@ -115,7 +115,7 @@
    "env": {
     "tokens": 16
    },
-   "seconds": 0.0003248885
+   "seconds": 0.00032537099999999997
   },
   {
    "stage": "retrieval",
@@ -123,7 +123,7 @@
    "env": {
     "tokens": 128
    },
-   "seconds": 0.000424818
+   "seconds": 0.00042605149999999994
   },
   {
    "stage": "retrieval",
@@ -131,7 +131,7 @@
    "env": {
     "tokens": 512
    },
-   "seconds": 0.00043467749999999997
+   "seconds": 0.0004328909999999999
   }
  ],
  "energy": [
@@ -145,18 +145,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.000637000850846718,
+   "forward_s": 0.0005118499793324302,
    "busy_s": {
-    "dense": 0.000618307
+    "dense": 0.00047739099999999997
    },
    "power_w": {
-    "dense": 99.84105960264901
+    "dense": 100.07514450867052
    },
    "idle_w": {
-    "dense": 147.44444444444446
+    "dense": 141.32828282828282
    },
    "energy_j": {
-    "dense": 0.06359883991632531
+    "dense": 0.05122346064845298
    }
   },
   {
@@ -169,18 +169,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0028271270983517087,
+   "forward_s": 0.0022056508256984362,
    "busy_s": {
-    "dense": 0.002963334
+    "dense": 0.0021118350000000003
    },
    "power_w": {
-    "dense": 148.52857142857144
+    "dense": 188.22510822510822
    },
    "idle_w": {
-    "dense": 147.44444444444446
+    "dense": 141.32828282828282
    },
    "energy_j": {
-    "dense": 0.4199091491651817
+    "dense": 0.41515886537388746
    }
   },
   {
@@ -193,18 +193,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.006808229906129695,
+   "forward_s": 0.015949564668569404,
    "busy_s": {
-    "dense": 0.007237331
+    "dense": 0.015617283000000001
    },
    "power_w": {
-    "dense": 161.6271186440678
+    "dense": 212.04615384615386
    },
    "idle_w": {
-    "dense": 147.44444444444446
+    "dense": 141.32828282828282
    },
    "energy_j": {
-    "dense": 1.1003945827941148
+    "dense": 3.382043843490648
    }
   },
   {
@@ -217,18 +217,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.010237247607402184,
+   "forward_s": 0.06125150312294775,
    "busy_s": {
-    "dense": 0.0104341275
+    "dense": 0.06030714349999999
    },
    "power_w": {
-    "dense": 172.72043010752688
+    "dense": 234.3048780487805
    },
    "idle_w": {
-    "dense": 147.44444444444446
+    "dense": 141.32828282828282
    },
    "energy_j": {
-    "dense": 1.7681818098677557
+    "dense": 14.35152596952677
    }
   }
  ]
