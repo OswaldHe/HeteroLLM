@@ -168,9 +168,7 @@ public:
         last_us_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         const auto sim = SimClock::take();  // simulated device time replaces the simulation's wall time
         if (sim.first > 0 && std::getenv("HETEROLLM_COSIM_VERBOSE"))
-            std::fprintf(stderr, "stage %s: steady start %.1f end %.1f, wall %.1f us, replaced %.1f us by %.1f us\n",
-                         name().c_str(), std::chrono::duration<double, std::micro>(t0.time_since_epoch()).count(),
-                         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+            std::fprintf(stderr, "stage %s: wall %.1f us, of which %.1f us simulation replaced by %.1f us\n", name().c_str(),
                          last_us_, sim.first, sim.second);
         last_us_ = last_us_ - sim.first + sim.second;
         if (ps) {
