@@ -38,7 +38,7 @@ std::shared_ptr<DeviceBuffer> make_p2p_buffer(const std::string& xclbin, size_t 
     const char* on = std::getenv("HETEROLLM_P2P");
     if (on && std::string(on) == "0") return nullptr;
     const char* mb = std::getenv("HETEROLLM_P2P_MAX_MB");
-    if (bytes > static_cast<size_t>(mb ? std::atof(mb) : 256.0) * (1u << 20)) return nullptr;
+    if (bytes > static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) return nullptr;
     static std::mutex mu;
     static std::string probed_for;
     static int group = -2;  // -2: not probed, -1: no bank accepts p2p buffers

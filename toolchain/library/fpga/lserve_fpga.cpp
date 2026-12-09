@@ -77,21 +77,13 @@ protected:
                          tapa::read_only_mmap<lb_line>(qv), fpga::line_views<lb_line, LB_CHANNELS>(raw_),
                          tapa::write_only_mmap<int>(ids));
         }
-        // Canonical order: exact bounds, score descending, page id ascending.
-        const int16_t* mm = idx.data(here());
-        std::vector<std::pair<float, int32_t>> hits;
-        for (int32_t p : ids) {
-            if (p < 0 || static_cast<size_t>(p) >= P) continue;
-            int64_t bound = 0;
-            for (size_t d = 0; d < D; ++d)
-                bound += std::max<int32_t>(qi[d] * mm[(p * 2) * D + d], qi[d] * mm[(p * 2 + 1) * D + d]);
-            hits.push_back({static_cast<float>(bound), p});
-        }
-        std::sort(hits.begin(), hits.end(),
-                  [](auto& a, auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
-        const size_t k = std::min(k_, hits.size());
+        // The kernel's top-k is in canonical order (exact bound descending, page id
+        // ascending; -1 past the real pages): the first k ids are the result.
+        size_t n = 0;
+        while (n < ids.size() && ids[n] >= 0 && static_cast<size_t>(ids[n]) < P) ++n;
+        const size_t k = std::min(k_, n);
         out.resize({k});
-        for (size_t i = 0; i < k; ++i) out.data(here())[i] = hits[i].second;
+        std::copy(ids.begin(), ids.begin() + static_cast<long>(k), out.data(here()));
     }
 
 private:

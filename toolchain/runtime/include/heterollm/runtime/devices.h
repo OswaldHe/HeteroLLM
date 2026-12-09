@@ -44,8 +44,11 @@ const std::string& bitstream();
 /// for power telemetry; "" without XRT or without a board.
 std::string pci_bdf();
 /// DF buffer for a deployment bitstream: an XRT P2P buffer in FPGA HBM, registered
-/// with the GPU when one is installed (HETEROLLM_P2P=0 disables; buffers above
-/// HETEROLLM_P2P_MAX_MB, default 256, and failures fall back to host staging).
+/// with the GPU when one is installed (HETEROLLM_P2P=0 disables). Per-call data
+/// (queries, ids, outputs) goes P2P; buffers above HETEROLLM_P2P_MAX_MB (default 4)
+/// stay host-staged, since wrappers read memory-side data on the host once per
+/// version to pack it into resident kernel buffers (host reads of FPGA HBM cross
+/// the PCIe BAR uncached). Failures also fall back to host staging.
 /// Defined in library/fpga/xrt_p2p.cpp (TAPA=1).
 std::shared_ptr<DeviceBuffer> make_p2p_buffer(const std::string& xclbin, size_t bytes);
 }  // namespace tapa_df
