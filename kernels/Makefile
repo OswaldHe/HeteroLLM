@@ -58,10 +58,7 @@ hls-u55c-lserve-long: indexer_lserve_long.h
 	$(TOOL) compile --top $(TOP) --platform xilinx_u55c_gen3x16_xdma_3_202210_1 -f $< -o $(TOP).xo
 
 # HeteroLLM precomputed-TF-IDF BM25 kernel (bm25/indexer_bm25_pre.h): HLS, then link.
-# Platform by name where /opt/xilinx/platforms has it, else the .xpfm on the shared NAS.
-U55C_XPFM := $(firstword $(wildcard /opt/xilinx/platforms/xilinx_u55c_gen3x16_xdma_3_202210_1/*.xpfm \
-                                    /mnt/nas0/software/Xilinx/platforms/xilinx_u55c_gen3x16_xdma_3_202210_1/*.xpfm))
-PLATFORM ?= $(if $(U55C_XPFM),$(U55C_XPFM),xilinx_u55c_gen3x16_xdma_3_202210_1)
+PLATFORM ?= xilinx_u55c_gen3x16_xdma_3_202210_1
 VPP ?= v++
 hls-u55c-bm25-pre: bm25/indexer_bm25_pre.h
 	$(TOOL) --work-dir bm25/work.bm25_pre compile --top bm25_pre_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o bm25/bm25_pre_top.xo

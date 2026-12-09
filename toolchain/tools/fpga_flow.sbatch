@@ -4,11 +4,13 @@
 # then v++ link -> .xclbin. Submit from the repo root:
 #   sbatch --export=ALL,KERNEL=bm25-pre      toolchain/tools/fpga_flow.sbatch
 #   sbatch --export=ALL,KERNEL=lserve-bound  toolchain/tools/fpga_flow.sbatch
+# c04 has neither /opt/xilinx/platforms (tapa looks up the platform there) nor XRT.
 #SBATCH -J fpga-flow
 #SBATCH -p batch
 #SBATCH -c 16
 #SBATCH --mem=96G
 #SBATCH -t 2-00:00:00
+#SBATCH --exclude=c04
 #SBATCH -o toolchain/build/fpga_flow/%x.%j.out
 set -eo pipefail
 ROOT=$(pwd)
