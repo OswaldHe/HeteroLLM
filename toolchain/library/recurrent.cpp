@@ -83,8 +83,22 @@ void register_pipeline() {
         size_t dk = static_cast<size_t>(p.geti("d_key", 64));
         auto w = p.array_or_random("w_key", {D, dk}, static_cast<uint64_t>(p.geti("seed", 0)) + 11,
                                    1.0f / std::sqrt(static_cast<float>(D)));
-        return compose_pipe(std::make_shared<KeyProjection>(dk, std::move(w)), std::make_shared<CrossAttention>(),
-                            std::make_shared<SoftRecall>(), std::make_shared<PrependMemory>());
+        auto proj = std::make_shared<KeyProjection>(dk, std::move(w));
+        auto attn = std::make_shared<CrossAttention>();
+        auto recall = std::make_shared<SoftRecall>();
+        auto prepend = std::make_shared<PrependMemory>();
+        // indexer = "separate" | "fused" (cross attention + recall) | "fpga" (fused, U55C kernel)
+        const std::string indexer = p.gets("indexer", "separate");
+        if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+            return compose_pipe(proj, make_fpga_hmt(attn, recall), prepend);
+#else
+            throw NotImplementedError("hmt: indexer=fpga needs a build with TAPA=1");
+#endif
+        }
+        if (indexer == "fused") return compose_pipe(proj, fuse(attn, recall, "compute_rel+retrieval"), prepend);
+        if (indexer != "separate") throw FormatError("hmt: unknown indexer '" + indexer + "'");
+        return compose_pipe(proj, attn, recall, prepend);
     };
     e.example_inputs = [](Pipeline& p, const runtime::Env& env, uint64_t seed, const runtime::Params& params) {
         size_t N = static_cast<size_t>(env_get(env, "num_memories", 256));

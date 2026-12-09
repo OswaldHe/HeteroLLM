@@ -81,6 +81,26 @@ TEST_CASE("hw: HIP kernels of HMT and Engram (generic, deepseek) match the funct
 }
 
 #ifdef HETEROLLM_WITH_TAPA
+TEST_CASE("hw: the U55C HMT recall kernel (cross attention + soft recall) matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_HMT_BITSTREAM");
+    runtime::Params p;
+    p.num = {{"d_model", 4096}, {"d_key", 128}, {"segment_len", 4}};
+    const runtime::Env env = {{"num_memories", 1000}};
+    Pipeline ref = run("hmt", p, env, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    Pipeline f = run("hmt", p, env, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    check_close(out_of<float>(f, "ret_memory"), out_of<float>(ref, "ret_memory"), 1e-4);
+    check_close(out_of<float>(f, "output"), out_of<float>(ref, "output"), 1e-4);
+}
+
 TEST_CASE("hw: the U55C DeepSeek Engram kernel (hash + gather + int16 projection) matches the functional definition") {
     runtime::register_library();
     const char* bit = std::getenv("HETEROLLM_ENGRAM_BITSTREAM");

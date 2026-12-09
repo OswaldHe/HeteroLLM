@@ -107,6 +107,13 @@ protected:
 #endif
 };
 
+using RecallFused = Fused<CrossAttention, SoftRecall>;
+
+#ifdef HETEROLLM_WITH_TAPA
+/// Cross attention + soft recall on the U55C (kernels/hmt/hmt_recall.h; d_key 128, d_model 4096).
+std::shared_ptr<RecallFused> make_fpga_hmt(std::shared_ptr<CrossAttention> attn, std::shared_ptr<SoftRecall> recall);
+#endif
+
 void register_pipeline();
 
 }  // namespace hmt

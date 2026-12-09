@@ -34,7 +34,7 @@ ifeq ($(HIP),1)
 endif
 ifeq ($(TAPA),1)
   DEFS    += -DHETEROLLM_WITH_TAPA
-  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer -I$(KERNELS)/bm25 -I$(KERNELS)/lserve -I$(KERNELS)/seerattention -I$(KERNELS)/deepseek_engram -I$(KERNELS)/moe \
+  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer -I$(KERNELS)/bm25 -I$(KERNELS)/lserve -I$(KERNELS)/seerattention -I$(KERNELS)/deepseek_engram -I$(KERNELS)/moe -I$(KERNELS)/hmt \
                 -Wno-attributes -Wno-unknown-pragmas -Wno-unused-label -Wno-unused-parameter
   HW_OBJS += $(patsubst %.cpp,$(BUILD)/%.o,$(wildcard library/fpga/*.cpp))
   XRT_PATH ?= /opt/xilinx/xrt
@@ -79,7 +79,7 @@ $(BUILD)/runtime/hip/%.o: runtime/hip/%.cpp $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(HIPCC) -std=c++17 $(OPT) -fPIC --offload-arch=gfx90a $(DEFS) $(INC) -c $< -o $@
 
-$(BUILD)/library/fpga/%.o: library/fpga/%.cpp $(HEADERS)
+$(BUILD)/library/fpga/%.o: library/fpga/%.cpp $(HEADERS) $(wildcard $(KERNELS)/*/*.h $(KERNELS)/moe/moe_kernel.cpp)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(DEFS) $(INC) $(TAPA_FLAGS) -c $< -o $@
 
