@@ -276,6 +276,14 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   active/idle power with the measured values. The MI210 idles at 44 W.
   `tools/gpu_profile.sh` measures the GPU-centric baseline (latency + energy)
   of every workload.
+- **Results.** `tools/report.py` runs the explorer on the measured profiles
+  of every workload. It prints the deployed mapping, latency, energy, and
+  speedup / energy reduction over GPU-only, i.e. the paper's Table III and
+  Figs. 8-9. Rows marked `measured` use only profiled kernels.
+  `--allow-modeled` adds projected rows for kernels that are not profiled yet;
+  their DF latencies stay uncalibrated until FPGA kernels are measured. A fused
+  stage without its own profile is costed as the sum of its profiled parts,
+  since its default kernel runs them back to back.
 
 **DSA on MI210, measured** (d_latent 512, d_index 128, 64 index heads, 16 heads, top-k 2048, batch 1):
 

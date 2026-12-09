@@ -190,6 +190,11 @@ class Explorer:
         for s in self.graph.stages:
             for l in self.locations:
                 v = self.profiles.lookup(s, l, env, self.interp_key)
+                if v is None and "+" in s:
+                    # A fused stage without its own profile runs its sub-stages back to back
+                    # (Fused's default kernel): the sum of their measurements.
+                    parts = [self.profiles.lookup(p, l, env, self.interp_key) for p in s.split("+")]
+                    v = sum(parts) if all(x is not None for x in parts) else None
                 if v is not None:
                     out[(s, l)] = v
         return out
@@ -224,8 +229,9 @@ class Explorer:
                 e = model.stage_latency(s, l)
                 table[(s, l)] = (e.latency_s, e.source)
         it = Iteration("converged", best, impl, table, calibration=model.calibration)
+        measured = self._measured(env)
         missing = [(s, best.plan["stages"][s]) for s in self.graph.stages
-                   if (s, best.plan["stages"][s]) not in self.profiles.data]  # implemented = profiled
+                   if (s, best.plan["stages"][s]) not in measured]  # implemented = profiled
         worth_it = impl is None or best.total_s * (1.0 + self.margin) < impl.total_s
         if missing and worth_it:
             it.status = "implement"
