@@ -45,16 +45,20 @@ TEST_CASE("hw: HIP kernels of LServe and SeerAttention-R match the functional de
         return;
     }
     runtime::register_library();
-    for (std::string name : {"lserve", "seer_topk", "seer_threshold"}) {
-        CAPTURE(name);
+    for (std::string spec : {"lserve", "lserve:maxdot", "seer_topk", "seer_threshold", "seer_topk:int", "seer_threshold:int"}) {
+        CAPTURE(spec);
+        const std::string name = spec.substr(0, spec.find(':'));
         DeviceGuard guard;
         runtime::Params p;
-        if (name == "seer_threshold") p.num["threshold"] = 0.004;  // ~1/256 blocks: a non-empty selection
+        if (spec.find(':') != std::string::npos) p.str["variant"] = spec.substr(spec.find(':') + 1);
+        if (spec == "seer_threshold") p.num["threshold"] = 0.004;  // ~1/256 blocks: a non-empty selection
         Pipeline ref = run(name, p, nullptr);
         hip::install(0);
         Plan dense = ref.uniform_plan(Location::DENSE);
         Pipeline g = run(name, p, &dense);
-        if (name == "lserve") CHECK(out_of<int16_t>(g, "memory_index") == out_of<int16_t>(ref, "memory_index"));
+        for (auto& st : g.stages()) CHECK(st->impl(Location::DENSE) == KernelImpl::NATIVE);
+        if (spec != "seer_topk" && spec != "seer_threshold")  // int16 indices are bit-identical
+            CHECK(out_of<int16_t>(g, "memory_index") == out_of<int16_t>(ref, "memory_index"));
         CHECK(out_of<int32_t>(g, "ret_index") == out_of<int32_t>(ref, "ret_index"));
         check_close(out_of<float>(g, "output"), out_of<float>(ref, "output"));
     }

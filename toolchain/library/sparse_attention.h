@@ -73,10 +73,13 @@ public:
 
 class KeyQuantizer : public PrepareMem<KVCache, PageKeys> {
 public:
-    explicit KeyQuantizer(float scale) : scale_(scale) {}
+    explicit KeyQuantizer(float scale) : scale_(scale) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const KVCache& kv, PageKeys& k) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, PageKeys& k) override;
+#endif
 
 private:
     float scale_;
@@ -85,9 +88,13 @@ private:
 class PageMaxDot : public ComputeRel<PageKeys, AttnQuery, PageScore> {
 public:
     static constexpr size_t kPage = 8;
+    PageMaxDot() { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) override;
+#endif
 };
 
 using MaxDotTopK = Fused<PageMaxDot, PageTopK>;
@@ -191,21 +198,33 @@ public:
 class GateKeyQuantizer : public PrepareMem<KVCache, GateKeys16> {
 public:
     GateKeyQuantizer(size_t block, size_t d_gate, std::vector<float> w, float scale)
-        : block_(block), d_gate_(d_gate), w_(std::move(w)), scale_(scale) {}
+        : block_(block), d_gate_(d_gate), w_(std::move(w)), scale_(scale) {
+        HETEROLLM_NATIVE_DENSE();
+    }
 
 protected:
     void run_ref_kernel(const KVCache& kv, GateKeys16& g) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, GateKeys16& g) override;
+#endif
 
 private:
     size_t block_, d_gate_;
     std::vector<float> w_;
     float scale_;
+    std::shared_ptr<DeviceBuffer> w_dev_;
 };
 
 /// Raw int16 dot product of q_gate_index with every gate key (exact; as float).
 class GateIntScore : public ComputeRel<GateKeys16, SeerQuery, BlockScore> {
+public:
+    GateIntScore() { HETEROLLM_NATIVE_DENSE(); }
+
 protected:
     void run_ref_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) override;
+#endif
 };
 
 using IntTopK = TopKRetrieval<BlockScore, BlockIds>;

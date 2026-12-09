@@ -34,7 +34,7 @@ ifeq ($(HIP),1)
 endif
 ifeq ($(TAPA),1)
   DEFS    += -DHETEROLLM_WITH_TAPA
-  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer -I$(KERNELS)/bm25 -I$(KERNELS)/lserve -I$(KERNELS)/seerattention \
+  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer -I$(KERNELS)/bm25 -I$(KERNELS)/lserve -I$(KERNELS)/seerattention -I$(KERNELS)/deepseek_engram \
                 -Wno-attributes -Wno-unknown-pragmas -Wno-unused-label -Wno-unused-parameter
   HW_OBJS += $(patsubst %.cpp,$(BUILD)/%.o,$(wildcard library/fpga/*.cpp))
   XRT_PATH ?= /opt/xilinx/xrt

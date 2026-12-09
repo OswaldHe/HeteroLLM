@@ -6,6 +6,7 @@
 #include <hip/hip_runtime.h>
 #include <hipcub/hipcub.hpp>
 
+#include <climits>
 #include <cmath>
 
 #include "../sparse_attention.h"
@@ -211,6 +212,43 @@ void MinMaxScore::run_dense_kernel(const PageMinMax& idx, const AttnQuery& q, Pa
     check(hipGetLastError(), "page_bound");
 }
 
+// ---- variant=maxdot ----
+
+__global__ void quantize_keys(const float* k, int16_t* out, size_t n, float scale) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = q16(k[i] * scale);
+}
+
+// One wavefront per page: max over its (up to kPage) tokens of the exact int64 dot.
+__global__ void page_max_dot(const int16_t* k, const int16_t* q, float* out, int L, int D, int page, int P) {
+    const int p = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave, lane = threadIdx.x % kWave;
+    if (p >= P) return;
+    long long best = LLONG_MIN;
+    for (int t = p * page; t < min(L, (p + 1) * page); ++t) {
+        long long acc = 0;
+        for (int d = lane; d < D; d += kWave) acc += static_cast<int>(q[d]) * static_cast<int>(k[static_cast<size_t>(t) * D + d]);
+        for (int off = kWave / 2; off > 0; off >>= 1) acc += __shfl_down(acc, off, kWave);
+        best = acc > best ? acc : best;  // lane 0 holds the full sum
+    }
+    if (lane == 0) out[p] = static_cast<float>(best);
+}
+
+void KeyQuantizer::run_dense_kernel(const KVCache& kv, PageKeys& k) {
+    const size_t n = kv.length() * kv.head_dim();
+    k.resize({kv.length(), kv.head_dim()});
+    quantize_keys<<<(n + 255) / 256, 256>>>(kv.data(here()), k.data(here()), n, scale_);
+    check(hipGetLastError(), "quantize_keys");
+}
+
+void PageMaxDot::run_dense_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) {
+    const size_t L = k.dim(0), D = k.dim(1), P = (L + kPage - 1) / kPage;
+    s.resize({P});
+    page_max_dot<<<(P + 3) / 4, 4 * kWave>>>(k.data(here()), q.field_data<int16_t>(1, here()), s.data(here()),
+                                             static_cast<int>(L), static_cast<int>(D), static_cast<int>(kPage),
+                                             static_cast<int>(P));
+    check(hipGetLastError(), "page_max_dot");
+}
+
 }  // namespace lserve
 
 namespace seer {
@@ -234,6 +272,56 @@ void GateScore::run_dense_kernel(const GateKeys& g, const SeerQuery& q, BlockSco
     gate_softmax<<<1, 1024>>>(g.data(here()), q.field_data<float>(1, here()), s.data(here()), static_cast<int>(N),
                               static_cast<int>(Dg));
     check(hipGetLastError(), "gate_softmax");
+}
+
+// ---- variant=int: no FMA contraction or reordering, so the int16 gate keys
+// are bit-identical to the functional definition. ----
+
+__global__ void gate_keys16(const float* k, const float* w, int16_t* out, int L, int D, int block, int dg, float scale) {
+    extern __shared__ float pooled[];
+    const int n = blockIdx.x, end = min(L, (n + 1) * block);
+    for (int d = threadIdx.x; d < D; d += blockDim.x) {
+        float s = 0.0f;
+        for (int r = n * block; r < end; ++r) s = __fadd_rn(s, k[static_cast<size_t>(r) * D + d]);
+        pooled[d] = __fdiv_rn(s, static_cast<float>(end - n * block));
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < dg; j += blockDim.x) {
+        float acc = 0.0f;
+        for (int d = 0; d < D; ++d) acc = __fadd_rn(acc, __fmul_rn(pooled[d], w[static_cast<size_t>(d) * dg + j]));
+        out[static_cast<size_t>(n) * dg + j] = q16(__fmul_rn(acc, scale));
+    }
+}
+
+// One wavefront per gate key: exact int64 dot product.
+__global__ void gate_int_score(const int16_t* g, const int16_t* q, float* out, int N, int Dg) {
+    const int n = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave, lane = threadIdx.x % kWave;
+    if (n >= N) return;
+    long long acc = 0;
+    for (int d = lane; d < Dg; d += kWave) acc += static_cast<int>(q[d]) * static_cast<int>(g[static_cast<size_t>(n) * Dg + d]);
+    for (int off = kWave / 2; off > 0; off >>= 1) acc += __shfl_down(acc, off, kWave);
+    if (lane == 0) out[n] = static_cast<float>(acc);
+}
+
+void GateKeyQuantizer::run_dense_kernel(const KVCache& kv, GateKeys16& g) {
+    const size_t L = kv.length(), D = kv.head_dim(), N = (L + block_ - 1) / block_;
+    if (!w_dev_) {
+        w_dev_ = UnifiedRuntime::get().handler(Location::DENSE).allocate(w_.size() * sizeof(float));
+        w_dev_->write_from_host(w_.data(), w_.size() * sizeof(float));
+    }
+    g.resize({N, d_gate_});
+    gate_keys16<<<N, 128, D * sizeof(float)>>>(kv.data(here()), static_cast<const float*>(w_dev_->data()), g.data(here()),
+                                               static_cast<int>(L), static_cast<int>(D), static_cast<int>(block_),
+                                               static_cast<int>(d_gate_), scale_);
+    check(hipGetLastError(), "gate_keys16");
+}
+
+void GateIntScore::run_dense_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) {
+    const size_t N = g.dim(0), Dg = g.dim(1);
+    s.resize({N});
+    gate_int_score<<<(N + 3) / 4, 4 * kWave>>>(g.data(here()), q.field_data<int16_t>(2, here()), s.data(here()),
+                                               static_cast<int>(N), static_cast<int>(Dg));
+    check(hipGetLastError(), "gate_int_score");
 }
 
 }  // namespace seer

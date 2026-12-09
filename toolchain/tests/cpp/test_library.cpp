@@ -222,3 +222,37 @@ TEST_CASE("mode=memory: HMT recall and Engram gather") {
         CHECK(emb[2 * Dm + d] == doctest::Approx(s));
     }
 }
+
+TEST_CASE("engram variant=deepseek: the kernel's hash, an exact int16 projection, gate + short conv") {
+    runtime::register_library();
+    auto& entry = runtime::Registry::get().at("engram");
+    runtime::Params params;
+    params.num = {{"heads_per_ngram", 2}, {"embed_dim", 16}, {"groups", 2}, {"d_model", 32}, {"rows_per_head", 101}};
+    params.str = {{"variant", "deepseek"}};
+    auto build = [&](const Plan* plan) {
+        Pipeline p = entry.make(params);
+        entry.example_inputs(p, {{"tokens", 9}}, 7, params);
+        if (plan) p.apply_plan(p.insert_transfers(*plan));
+        p.read_memory();
+        p.forward();
+        return p;
+    };
+    Pipeline e = build(nullptr);
+    auto rows = e.get<lib::engram::NgramRows>().to_vector();
+    auto tok = e.get<lib::engram::TokenWindow>().to_vector();
+    const int64_t H = 4, R = 3 * 32;
+    // token 1, head 3 (trigram): shift_2 = pad_id 2; the table of head 3 starts after 101 + 103 + 105 rows.
+    const uint64_t mix2 = ((uint64_t(tok[1]) * 123457) ^ (uint64_t(tok[0]) * 654323)) & ((1ull << 40) - 1);
+    const uint64_t mix3 = (mix2 ^ (2ull * 314159)) & ((1ull << 40) - 1);
+    CHECK(rows[1 * H + 3] == 309 + int64_t(mix3 % 107));
+    CHECK(rows[1 * H + 0] == int64_t(mix2 % 101));
+    auto kvp = e.get<lib::engram::EngramKV>().to_vector();
+    CHECK(kvp.size() == size_t(9 * R));
+    for (float v : kvp) CHECK(v == std::nearbyint(v));  // an exact integer sum
+    CHECK(output_of<float>(e).size() == size_t(9 * 2 * 32));
+
+    Pipeline probe = build(nullptr);
+    Plan plan = kind_plan(probe);
+    Pipeline het = build(&plan);
+    CHECK(output_bytes(het) == output_bytes(e));
+}
