@@ -9,7 +9,7 @@
 #SBATCH -J fpga-flow
 #SBATCH -p batch
 #SBATCH -c 8
-#SBATCH --mem=48G
+#SBATCH --mem=32G
 #SBATCH -t 2-00:00:00
 #SBATCH --exclude=c00,c03,c04
 #SBATCH -o toolchain/build/fpga_flow/%x.%j.out
