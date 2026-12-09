@@ -1,0 +1,20 @@
+#!/bin/bash
+# Long TAPA software-simulation tests (e.g. the MoE kernel at its full size)
+# from a snapshot of HEAD. Submit from the repo root:
+#   sbatch --export=ALL,TC="hw: the U55C MoE*" toolchain/tools/csim_test.sbatch
+#SBATCH -J hl-csim
+#SBATCH -p batch
+#SBATCH -c 16
+#SBATCH --mem=32G
+#SBATCH -t 1-00:00:00
+#SBATCH --exclude=c04
+#SBATCH -o toolchain/build/csim/%x.%j.out
+set -eo pipefail
+ROOT=$(pwd)
+WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hlcsim.$SLURM_JOB_ID
+git -C "$ROOT" worktree add --detach "$WT" HEAD
+cd "$WT/toolchain" && make -j16 TAPA=1 build-tapa/heterollm_tests
+date
+/usr/bin/time -v ./build-tapa/heterollm_tests -tc="$TC" --duration=true 2>&1 | grep -v "^\s*$"
+date
+git -C "$ROOT" worktree remove --force "$WT"
