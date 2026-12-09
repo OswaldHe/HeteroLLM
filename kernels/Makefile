@@ -75,6 +75,15 @@ xclbin-u55c-lserve-bound: lserve/lserve_bound_top.xo lserve/lserve_bound_link.cf
 	$(VPP) --link --target hw --platform $(PLATFORM) --config lserve/lserve_bound_link.cfg --temp_dir lserve/_x.lserve_bound \
 		--log_dir lserve/_x.lserve_bound/logs --report_dir lserve/_x.lserve_bound/reports -o lserve/lserve_bound_top.xclbin $<
 
+# SeerAttention threshold kernel (seerattention/indexer_seer_threshold.h): the prebuilt
+# indexer_seer*.xclbin predate its THRESHOLD argument.
+hls-u55c-seer-thr: seerattention/indexer_seer_threshold.h
+	$(TOOL) --work-dir seerattention/work.seer_threshold compile --top indexer_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o seerattention/seer_threshold_top.xo
+
+xclbin-u55c-seer-thr: seerattention/seer_threshold_top.xo seerattention/seer_threshold_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config seerattention/seer_threshold_link.cfg --temp_dir seerattention/_x.seer_threshold \
+		--log_dir seerattention/_x.seer_threshold/logs --report_dir seerattention/_x.seer_threshold/reports -o seerattention/seer_threshold_top.xclbin $<
+
 hls-u55c-bm25: indexer_bm25.h
 	$(TOOL) compile --top $(TOP) --platform xilinx_u55c_gen3x16_xdma_3_202210_1 -f $< -o $(TOP).xo
 
