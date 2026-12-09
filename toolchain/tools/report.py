@@ -29,24 +29,31 @@ MEASURED = os.path.join(HERE, "python", "heterollm", "profiles", "measured")
 
 # name: pipeline, parameters (fused ComputeRel+Retrieval where the FPGA kernel is fused),
 # env key, sizes, count samples, explorer scope, profile files (tools/gpu_profile.sh, onboard_profile.sbatch).
+def _files(name, gpu=None):
+    """GPU baseline, then co-simulated FPGA estimates, then on-board measurements (later files win)."""
+    return [f"{gpu or name}.mi210.json", f"{name}.u55c_cosim.json", f"{name}.mi210_u55c.json"]
+
+
+# name: pipeline, parameters (fused ComputeRel+Retrieval where the FPGA kernel is fused),
+# env key, sizes, count samples, explorer scope, profile files (tools/gpu_profile.sh,
+# tools/cosim_profile.sbatch, tools/onboard_profile.sbatch).
 WORKLOADS = {
     "dsa": ("dsa", "d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,indexer=fused", "seq_len",
-            [8192, 32768, 131072, 524288], [4096, 8192, 16384], "decode", ["dsa.mi210.json"]),
+            [8192, 32768, 131072, 524288], [4096, 8192, 16384], "decode", _files("dsa")),
     "lserve": ("lserve", "head_dim=128,page_size=16,top_k=64,indexer=fused", "seq_len",
-               [16384, 65536, 262144, 1048576], [4096, 8192, 16384], "decode", ["lserve.mi210.json"]),
-    "seer_topk": ("seer_topk", "head_dim=128,d_gate=128,block_size=64,top_k=32,indexer=fused", "seq_len",
-                  [16384, 65536, 262144], [4096, 8192, 16384], "decode", ["seer_topk.mi210.json"]),
-    "seer_threshold": ("seer_threshold", "head_dim=128,d_gate=128,block_size=64,threshold=0.004,indexer=fused",
-                       "seq_len", [16384, 65536, 262144], [4096, 8192, 16384], "decode", ["seer_threshold.mi210.json"]),
+               [16384, 65536, 262144, 1048576], [4096, 8192, 16384], "decode", _files("lserve")),
+    "seer_topk": ("seer_topk", "head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fused", "seq_len",
+                  [16384, 65536, 262144], [4096, 8192, 16384], "decode", _files("seer_topk")),
+    "seer_threshold": ("seer_threshold", "head_dim=128,d_gate=128,block_size=64,variant=int,indexer=fused",
+                       "seq_len", [16384, 65536, 262144], [4096, 8192, 16384], "decode", _files("seer_threshold")),
     "bm25_rag": ("bm25_rag", "top_k=16,indexer=fused", "num_docs", [100000, 1000000, 4000000], [2000, 4000, 8000],
-                 "decode", ["bm25_rag.mi210.json", "bm25_precomputed.mi210_u55c.json"]),
+                 "decode", _files("bm25_rag")),
     "bm25_rerank": ("bm25_rerank", "top_k=32,rerank_keep=4,indexer=fused", "num_docs", [100000, 1000000],
-                    [2000, 4000, 8000], "decode", ["bm25_rerank.mi210.json"]),
-    "hmt": ("hmt", "d_model=4096,d_key=128,segment_len=512", "num_memories", [1024, 8192, 65536], [256, 512, 1024],
-            "all", ["hmt.mi210.json"]),
-    "engram": ("engram", "variant=deepseek,indexer=fused", "tokens", [16, 128, 1024], [4, 8, 16], "decode",
-               ["engram.mi210.json", "engram_deepseek.mi210_u55c.json"]),
-    "moe": ("moe", "resident=32", "tokens", [1, 16, 128, 512], [1, 2, 4], "all", ["moe.mi210.json", "moe.mi210_u55c.json"]),
+                    [2000, 4000, 8000], "decode", _files("bm25_rerank")),
+    "hmt": ("hmt", "d_model=4096,d_key=128,segment_len=512,indexer=fused", "num_memories", [1024, 8192, 65536],
+            [256, 512, 1024], "all", _files("hmt")),
+    "engram": ("engram", "variant=deepseek", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),
+    "moe": ("moe", "resident=32", "tokens", [1, 16, 128, 512], [1, 2, 4], "all", _files("moe")),
 }
 
 

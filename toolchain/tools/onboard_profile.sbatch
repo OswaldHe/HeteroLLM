@@ -57,47 +57,36 @@ for TC in "hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C ind
   timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
 done
 
-# 2. DSA, fused indexer (16 index heads as in the bitstream): GPU vs U55C.
-P=d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048
-SWEEP=seq_len=8192,32768,131072,524288
-$PY tools/profile_pipeline.py --pipeline dsa --param $P,indexer=fused --devices dense=hip --plans dense \
-    --sweep $SWEEP --out $OUT/dsa_fused16.mi210_u55c.json
-$PY tools/profile_pipeline.py --pipeline dsa --param $P,indexer=fpga \
-    --devices dense=hip,df=tapa,bitstream=$DSA_XCLBIN \
-    --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" \
-    --sweep $SWEEP --out $OUT/dsa_fused16.mi210_u55c.json
-
-# 3. BM25-RAG: GPU vs the precomputed (HeteroLLM) and manual U55C kernels.
-DOCS=num_docs=100000,1000000,4000000
-for V in precomputed manual; do
-  $PY tools/profile_pipeline.py --pipeline bm25_rag --param top_k=16,variant=$V,indexer=fused --devices dense=hip \
-      --plans "map:prepare_mem=dense,compute_rel+retrieval=dense,apply_mem=dense" --memory-repeat 1 \
-      --sweep $DOCS --out $OUT/bm25_$V.mi210_u55c.json || true
-  XB=$BM25_PRE_XCLBIN; [ $V = manual ] && XB=$BM25_MANUAL_XCLBIN
-  [ -f "$XB" ] && $PY tools/profile_pipeline.py --pipeline bm25_rag --param top_k=16,variant=$V,indexer=fpga \
-      --devices dense=hip,df=tapa,bitstream=$XB \
-      --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" --memory-repeat 1 \
-      --sweep $DOCS --out $OUT/bm25_$V.mi210_u55c.json
-done
-
-# 4. Engram (variant=deepseek, the kernel's tables): GPU only vs the paper's GPU-FPGA plan.
-P=variant=deepseek
-TOK=tokens=16,128,1024
-$PY tools/profile_pipeline.py --pipeline engram --param $P --devices dense=hip --plans dense \
-    --sweep $TOK --out $OUT/engram_deepseek.mi210_u55c.json || true
-$PY tools/profile_pipeline.py --pipeline engram --param $P,indexer=fpga \
-    --devices dense=hip,df=tapa,bitstream=$ENGRAM_XCLBIN \
-    --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" \
-    --sweep $TOK --out $OUT/engram_deepseek.mi210_u55c.json || true
-
-# 5. MoE (kernel configuration, 8 resident experts routed to): GPU vs U55C.
-P=resident=8,route_to_resident=1
-TOK=tokens=1,16,128
-$PY tools/profile_pipeline.py --pipeline moe --param $P --devices dense=hip --plans dense \
-    --sweep $TOK --out $OUT/moe.mi210_u55c.json || true
-$PY tools/profile_pipeline.py --pipeline moe --param $P,indexer=fpga \
-    --devices dense=hip,df=tapa,bitstream=$MOE_XCLBIN \
-    --plans "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df" \
-    --sweep $TOK --out $OUT/moe.mi210_u55c.json || true
+# 2. End to end per application (paper Table III): the GPU-only plan and the GPU-FPGA plan on
+#    this node, P2P on, measured energy; one ProfileDB per application ($OUT/<name>.mi210_u55c.json).
+FUSED="map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense"
+e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
+  local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
+  echo "=== $name ($(date))"
+  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par" --devices dense=hip --plans dense --sweep "$sw" \
+      --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
+  [ -f "$xb" ] || { echo "SKIP $name FPGA: no $xb"; return; }
+  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=fpga" --devices dense=hip,df=tapa,bitstream=$xb \
+      --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" \
+      || echo "FAILED: $name FPGA"
+}
+K=$ROOT/kernels
+e2e dsa            dsa d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048 seq_len=8192,32768,131072,524288 \
+                   $K/dsa_indexer/dsa_hl.xclbin "" --env batch=1
+e2e dsa_manual16   dsa d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048 seq_len=8192,32768,131072 \
+                   $K/dsa_indexer/indexer_kernel.xclbin "" --env batch=1
+e2e lserve         lserve head_dim=128,page_size=16,top_k=64 seq_len=16384,65536,262144,1048576 $K/lserve/lserve_bound_top.xclbin
+e2e lserve_maxdot  lserve head_dim=128,top_k=64,variant=maxdot seq_len=16384,65536,131072 $K/lserve/indexer_lserve_long_v2.xclbin
+e2e seer_topk      seer_topk head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int seq_len=16384,65536,262144 \
+                   $K/seerattention/indexer_seer_token_budget.xclbin
+e2e seer_threshold seer_threshold head_dim=128,d_gate=128,block_size=64,variant=int seq_len=16384,65536,262144 \
+                   $K/seerattention/seer_threshold_top.xclbin
+e2e bm25_rag       bm25_rag top_k=16 num_docs=100000,1000000,4000000 $BM25_PRE_XCLBIN
+e2e bm25_manual    bm25_rag top_k=16,variant=manual num_docs=100000,1000000,4000000 $BM25_MANUAL_XCLBIN
+e2e bm25_rerank    bm25_rerank top_k=32,rerank_keep=4 num_docs=100000,1000000 $BM25_PRE_XCLBIN
+e2e hmt            hmt d_model=4096,d_key=128,segment_len=512 num_memories=1024,8192,65536 $K/hmt/hmt.xclbin
+e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN
+e2e moe            moe resident=8,route_to_resident=1 tokens=1,16,128 $MOE_XCLBIN \
+                   "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df"
 date
 git -C "$ROOT" worktree remove --force "$WT"
