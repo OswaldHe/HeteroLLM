@@ -15,6 +15,10 @@
 set -eo pipefail
 ROOT=$(pwd)
 source /etc/profile.d/lmod.sh 2>/dev/null || true
+# A loaded gurobi module (GRB_LICENSE_FILE) makes Vivado's placer fail to open
+# that license with its embedded solver ("Place 30-74 Invalid exception").
+module unload gurobi 2>/dev/null || true
+unset GRB_LICENSE_FILE GUROBI_HOME
 module load xilinx/vivado/2023.2 2>/dev/null || true
 export PATH=$HOME/.rapidstream-tapa/usr/bin:/mnt/software/xilinx/Vitis/2023.2/bin:$PATH
 source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1 || true
