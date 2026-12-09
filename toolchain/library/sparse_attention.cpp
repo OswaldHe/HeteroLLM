@@ -279,6 +279,7 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
                     throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
 #endif
                 }
+                if (indexer == "fused") return compose_pipe(quant, fuse(score, sel, "compute_rel+retrieval"), app);
                 return compose_pipe(quant, score, sel, app);
             }
             const size_t k = static_cast<size_t>(p.geti("top_k", 32));
@@ -291,6 +292,7 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
                 throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
 #endif
             }
+            if (indexer == "fused") return compose_pipe(quant, fuse(score, sel, "compute_rel+retrieval"), app);
             return compose_pipe(quant, score, sel, app);
         }
         auto prep = std::make_shared<GateKeyBuilder>(block, dg, std::move(w));
