@@ -218,8 +218,8 @@ void sv_collect(const int keys_per_ch, tapa::istreams<bool, SV_CH>& hit_in, tapa
     id_out.write(-count - 1);
 }
 
-void sv_write_ids(const int max_ids, tapa::async_mmap<int>& id_mem, tapa::istream<int>& id_in) {
-    // ids at 1, 2, ...; the closing marker -count - 1 becomes the count at 0.
+void sv_write_ids(const int n_keys, tapa::async_mmap<int>& id_mem, tapa::istream<int>& id_in) {
+    // ids at 1, 2, ... (at most n_keys); the closing marker -count - 1 becomes the count at 0.
     bool done = false;
     int next = 1, issued = 0, acked = 0;
     while (!done || acked < issued) {
@@ -232,7 +232,7 @@ void sv_write_ids(const int max_ids, tapa::async_mmap<int>& id_mem, tapa::istrea
                 id_mem.write_data.try_write(-v - 1);
                 done = true;
             } else {
-                id_mem.write_addr.try_write(next < max_ids ? next : max_ids);
+                id_mem.write_addr.try_write(next <= n_keys ? next : n_keys);
                 id_mem.write_data.try_write(v);
                 ++next;
             }
@@ -297,7 +297,7 @@ void seer_threshold_hl_top(const int n_keys, const int keys_per_ch, const ap_int
         .invoke<tapa::join, SV_CH>(sv_score, keys_per_ch, real_fifo, q_fifo, key_fifo, score_fifo)
         .invoke<tapa::join, SV_CH>(sv_local_threshold, keys_per_ch, threshold, real_fifo2, score_fifo, hit_fifo)
         .invoke<tapa::join>(sv_collect, keys_per_ch, hit_fifo, ids)
-        .invoke<tapa::join>(sv_write_ids, n_keys + 1, ids_mem, ids);
+        .invoke<tapa::join>(sv_write_ids, n_keys, ids_mem, ids);
 }
 
 #endif  // __SEER_HL_H__

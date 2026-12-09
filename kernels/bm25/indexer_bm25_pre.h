@@ -44,6 +44,15 @@ inline float bm25p_half_to_float(ap_uint<16> h) {
     return tapa::bit_cast<float>(bits);
 }
 
+// fp16 -> unsigned fixed point with 24 fractional bits, exact (subnormals and
+// inf/nan flushed to zero as above): (1024 + man) * 2^(exp - 25) = (1024 + man) << (exp - 1).
+inline ap_uint<48> bm25p_half_to_fixed(ap_uint<16> h) {
+#pragma HLS inline
+    const ap_uint<5> exp = h(14, 10);
+    const ap_uint<48> man = ap_uint<48>(1024) + ap_uint<48>(h(9, 0));
+    return (exp == 0 || exp == 31) ? ap_uint<48>(0) : ap_uint<48>(man << (exp - 1));
+}
+
 template <typename data_t>
 inline void bm25p_drain(tapa::istream<data_t>& q) {
 #pragma HLS inline
@@ -107,8 +116,7 @@ void bm25p_read_doc(const int L_doc_total, tapa::async_mmap<tapa::vec_t<ap_uint<
 }
 
 // One instance per channel: membership test against the replicated query
-// bitmap and per-document accumulation (4 interleaved partial sums hide the
-// floating-point adder latency, as in the manual kernel).
+// bitmap and per-document accumulation in exact fixed point (one line per cycle).
 void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostream<ap_uint<512>>& query_out,
                 tapa::istream<int>& inst_in, tapa::ostream<int>& inst_next,
                 tapa::istream<tapa::vec_t<ap_uint<32>, 16>>& doc_fifo,
@@ -134,33 +142,30 @@ void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostrea
     for (int r = 0; r < n_sb; r++) {
         const int L_doc = inst_in.read();
         inst_next.write(L_doc);
-        float acc[4][16];
-#pragma HLS array_partition variable=acc complete dim=0
-        for (int i = 0; i < 4; i++) {
+        // Exact fixed-point sums (integer adds: one line per cycle, any order), one
+        // conversion to float per document; scores are non-negative.
+        ap_uint<48> acc[16];
+#pragma HLS array_partition variable=acc complete
+        for (int j = 0; j < 16; j++) {
 #pragma HLS unroll
-            for (int j = 0; j < 16; j++) {
-#pragma HLS unroll
-                acc[i][j] = 0.0f;
-            }
+            acc[j] = 0;
         }
         accumulate:
         for (int i = 0; i < L_doc; i++) {
 #pragma HLS pipeline II=1
-#pragma HLS dependence variable=acc inter distance=4 true
             auto line = doc_fifo.read();
             for (int j = 0; j < 16; j++) {
 #pragma HLS unroll
                 ap_uint<32> entry = line[j];
                 ap_uint<16> token = entry(15, 0);
                 ap_uint<64> word = query_bitmap[j][token >> 6];
-                float partial = bm25p_half_to_float(entry(31, 16));
-                acc[i % 4][j] += word[ap_uint<6>(token(5, 0))] ? partial : 0.0f;
+                if (word[ap_uint<6>(token(5, 0))]) acc[j] += bm25p_half_to_fixed(entry(31, 16));
             }
         }
         tapa::vec_t<float, 16> scores;
         for (int j = 0; j < 16; j++) {
 #pragma HLS unroll
-            scores[j] = (acc[0][j] + acc[1][j]) + (acc[2][j] + acc[3][j]);
+            scores[j] = float(acc[j].to_uint64()) * (1.0f / 16777216.0f);  // exact scaling by 2^-24
         }
         score_fifo.write(scores);
     }
