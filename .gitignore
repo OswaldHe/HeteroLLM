@@ -11,3 +11,4 @@ __pycache__
 toolchain/python/heterollm/_C*.so
 .pytest_cache
 toolchain/build/
+toolchain/build*/
