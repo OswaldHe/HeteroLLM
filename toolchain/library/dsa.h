@@ -71,24 +71,34 @@ public:
     std::string type_name() const override { return "DSAOutput"; }
 };
 
+// Native dense kernels (library/hip/dsa_hip.cpp) are compiled in with HIP=1.
 class IndexKeyProjection : public PrepareMem<LatentKV, KeyIndex> {
 public:
-    explicit IndexKeyProjection(const Config& c, std::vector<float> w) : cfg_(c), w_(std::move(w)) {}
+    explicit IndexKeyProjection(const Config& c, std::vector<float> w) : cfg_(c), w_(std::move(w)) {
+        HETEROLLM_NATIVE_DENSE();
+    }
 
 protected:
     void run_ref_kernel(const LatentKV& kv, KeyIndex& idx) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const LatentKV& kv, KeyIndex& idx) override;
+#endif
 
 private:
     Config cfg_;
-    std::vector<float> w_;  ///< [d_latent, d_index]
+    std::vector<float> w_;                 ///< [d_latent, d_index]
+    std::shared_ptr<DeviceBuffer> w_dev_;  ///< weights resident on the dense unit
 };
 
 class LightningIndexer : public ComputeRel<KeyIndex, Query, IndexScore> {
 public:
-    explicit LightningIndexer(const Config& c) : cfg_(c) {}
+    explicit LightningIndexer(const Config& c) : cfg_(c) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const KeyIndex& idx, const Query& q, IndexScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KeyIndex& idx, const Query& q, IndexScore& s) override;
+#endif
 
 private:
     Config cfg_;
@@ -98,14 +108,25 @@ using TopK = TopKRetrieval<IndexScore, TopKIds>;
 
 class SparseLatentAttention : public ApplyMem<LatentKV, TopKIds, NoData, Query, AttnOut, RetMode::INDEX> {
 public:
-    explicit SparseLatentAttention(const Config& c) : cfg_(c) {}
+    explicit SparseLatentAttention(const Config& c) : cfg_(c) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const LatentKV& kv, const TopKIds& ids, const Query& q, AttnOut& out) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const LatentKV& kv, const TopKIds& ids, const Query& q, AttnOut& out) override;
+#endif
 
 private:
     Config cfg_;
 };
+
+using IndexerTopK = Fused<LightningIndexer, TopK>;
+
+#ifdef HETEROLLM_WITH_TAPA
+/// Fused ComputeRel+Retrieval on the FPGA indexer (kernels/dsa_indexer, library/fpga/dsa_fpga.cpp).
+std::shared_ptr<IndexerTopK> make_fpga_indexer(std::shared_ptr<LightningIndexer> rel, std::shared_ptr<TopK> topk,
+                                               const Config& c);
+#endif
 
 Pipeline make(const runtime::Params& p);
 void register_pipeline();

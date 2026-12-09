@@ -14,9 +14,9 @@ parts:
    scheduler that switches mappings as the input changes, and a unified
    runtime with dense, dataflow (DF) and communication handlers.
 
-**Status:** the framework is complete with emulated devices. Native kernels for
-real devices (MI210 HIP and U55C XRT handlers for DSA, then BM25-RAG, then the
-other kernels) come in the next milestones.
+**Status:** the framework is complete with emulated devices. DSA has native
+MI210 (HIP) kernels and a TAPA dataflow path to the U55C indexer, validated in
+software simulation. On-board FPGA runs, BM25-RAG and the other kernels follow.
 
 ```text
 toolchain/
@@ -202,10 +202,61 @@ locations and migrates persistent data. Devices are reached only through
 `UnifiedRuntime` handlers, so the hardware milestones can install HIP (dense),
 XRT (DF) and P2P comm handlers without changing pipelines.
 
+## Hardware backends
+
+```bash
+srun --gpus=mi210:1,u55c:1 -c8 --mem=48G --pty bash
+make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 or TAPA=1 alone also work
+./build-hip-tapa/heterollm_tests -tc="hw:*"  # native kernels vs functional definitions
+```
+
+- **`HIP=1`: Dense Handler.** Data lives in `hipMalloc` buffers
+  (`runtime/hip/hip_device.cpp`). Native DSA kernels in
+  `library/hip/dsa_hip.cpp`:
+  - key projection: rocBLAS GEMM, then RoPE and int16 quantization;
+  - int16 lightning indexer, bit-identical to the reference;
+  - stable radix-sort top-k, shared by every float `TopKRetrieval`;
+  - sparse attention: gather, then rocBLAS GEMMs and a softmax.
+- **`TAPA=1`: DF Handler.** Kernels from `kernels/` are launched through
+  TAPA, with software simulation when no bitstream is given.
+  `dsa(indexer="fpga")` replaces ComputeRel+Retrieval with a fused stage
+  whose native DF kernel is `kernels/dsa_indexer/indexer_top`. It repacks the
+  int16 key index into the kernel's 8-channel layout once per MemoryIndex
+  version. The bitstream's constants require 16 index heads, width 128,
+  top-k 2048, and seq_len ≥ 2048 and a multiple of 16.
+- **Selecting devices from Python:**
+  `hl.load("dsa", indexer="fpga", devices={"dense": "hip", "df": "tapa", "bitstream": "indexer.xclbin"})`,
+  or `hl.init_devices(...)`. Native kernels only run when their real handler
+  is installed; on emulated devices the functional definition runs.
+- **Profiling.** `tools/profile_pipeline.py` measures every native kernel
+  under fixed plans and writes ProfileDB JSON (e.g.
+  `python/heterollm/profiles/measured/dsa.mi210.json`); pass it to the
+  explorer with `--profiles`. In decode scope, a memory-phase measurement
+  calibrates its own per-token model.
+
+**DSA on MI210, measured** (d_latent 512, d_index 128, 64 index heads, 16 heads, top-k 2048, batch 1):
+
+| seq_len | PrepareMem | ComputeRel | Retrieval | ApplyMem |
+| --- | --- | --- | --- | --- |
+| 8K | 96 µs | 139 µs | 57 µs | 63 µs |
+| 32K | 258 µs | 329 µs | 60 µs | 58 µs |
+| 128K | 917 µs | 1152 µs | 95 µs | 62 µs |
+| 512K | 3944 µs | 4434 µs | 232 µs | 63 µs |
+
+With these profiles, `explore --scope decode` keeps PrepareMem on the GPU and
+recommends implementing ComputeRel and Retrieval (and, by a small modeled
+margin, ApplyMem) on the U55C. This is iteration 2 of Fig. 6. The deployable
+database `strategies/dsa.mi210_u55c.json` stays GPU-only until FPGA kernels
+are profiled on the board.
+
 ## Remaining milestones
 
-- DSA on MI210 + U55C: a HIP dense handler, an XRT DF handler with P2P
-  buffers (`backend/p2p_handler`, `p2p_comm`), native kernels from
-  `kernels/dsa_indexer`, profiling, and the strategy database.
+- **DSA on the U55C board.** All U55Cs were allocated while this was built.
+  The TAPA path is validated in software simulation; the next steps are an
+  on-board run with the indexer bitstream (`HETEROLLM_BITSTREAM=...`), FPGA
+  profiles, and a regenerated strategy database. Today the TAPA path stages
+  DF data through host memory at each launch. An XRT-native DF handler with
+  persistent HBM buffers and GPU↔FPGA P2P (`backend/p2p_handler`,
+  `p2p_comm`) is needed to match the paper's P2P setup.
 - BM25-RAG on the BM25 bitstream (`backend/lib/python`, `rag_test`).
 - LServe, SeerAttention, Engram and the remaining kernels.

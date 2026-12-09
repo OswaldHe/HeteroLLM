@@ -78,13 +78,13 @@ public:
     void set_device(Location l) { device_ = l; }
     Location device() const { return device_; }
 
-    /// Native kernels are declared by the stage implementation; HOST always
-    /// runs the functional definition; other locations fall back to it only on
-    /// emulated devices.
+    /// How the stage runs on `l` with the installed handlers: HOST runs the
+    /// functional definition; an emulated device runs it on that device's
+    /// buffers; a real device needs a declared native kernel.
     KernelImpl impl(Location l) const {
         if (l == Location::HOST) return KernelImpl::NATIVE;
-        if (native_ & loc_bit(l)) return KernelImpl::NATIVE;
-        return UnifiedRuntime::get().handler(l).emulated() ? KernelImpl::EMULATED : KernelImpl::NONE;
+        if (UnifiedRuntime::get().handler(l).emulated()) return KernelImpl::EMULATED;
+        return (native_ & loc_bit(l)) ? KernelImpl::NATIVE : KernelImpl::NONE;
     }
     bool has_native(Location l) const { return l == Location::HOST || (native_ & loc_bit(l)); }
 

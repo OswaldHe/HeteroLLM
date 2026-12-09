@@ -1,0 +1,59 @@
+/**
+ * @file devices.cpp
+ * @brief DF handler for TAPA-launched FPGA kernels, and stubs for hardware
+ *        support that was not compiled in.
+ */
+#include <memory>
+
+#include "heterollm/device.h"
+#include "heterollm/runtime/devices.h"
+
+namespace heterollm {
+
+#ifndef HETEROLLM_WITH_HIP
+namespace hip {
+bool available() { return false; }
+void install(int) { throw NotImplementedError("HeteroLLM was built without HIP support (make HIP=1)"); }
+}  // namespace hip
+#endif
+
+namespace tapa_df {
+namespace {
+std::string& bitstream_ref() {
+    static std::string b;
+    return b;
+}
+
+/// DF-resident data is staged in host memory; the TAPA launch moves it to the
+/// FPGA (or the software simulation reads it directly). Not emulated: stages
+/// without a native dataflow kernel cannot run here.
+class TapaHandler : public DeviceHandler {
+public:
+    explicit TapaHandler(std::string name) : name_(std::move(name)) {}
+    Location location() const override { return Location::DF; }
+    std::string name() const override { return name_; }
+    bool emulated() const override { return false; }
+    std::shared_ptr<DeviceBuffer> allocate(size_t bytes) override {
+        return std::make_shared<HostBuffer>(Location::DF, bytes);
+    }
+
+private:
+    std::string name_;
+};
+}  // namespace
+
+#ifdef HETEROLLM_WITH_TAPA
+bool available() { return true; }
+#else
+bool available() { return false; }
+#endif
+
+void install(const std::string& name, const std::string& bitstream) {
+    if (!available()) throw NotImplementedError("HeteroLLM was built without TAPA support (make TAPA=1)");
+    bitstream_ref() = bitstream;
+    UnifiedRuntime::get().set_handler(std::make_shared<TapaHandler>(name));
+}
+
+const std::string& bitstream() { return bitstream_ref(); }
+}  // namespace tapa_df
+}  // namespace heterollm

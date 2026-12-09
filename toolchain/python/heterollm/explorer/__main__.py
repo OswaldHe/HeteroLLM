@@ -90,7 +90,8 @@ def _explorer(args, keys) -> Explorer:
     profiles = ProfileDB()
     if args.profiles:
         with open(args.profiles) as f:
-            profiles = ProfileDB.from_json(json.load(f))
+            data = json.load(f)
+        profiles = ProfileDB.from_json(data["measurements"] if isinstance(data, dict) else data)
     return Explorer(graph, load_system(args.system), counts, profiles, scope=args.scope, margin=args.margin)
 
 
@@ -114,10 +115,14 @@ def cmd_strategy(args):
     cache = {}
 
     def oracle(env):
+        # Deployable strategies only use implemented (profiled) kernels; without any
+        # profiles, or with --allow-modeled, the modeled optimum is used (projection).
         key = tuple(sorted(env.items()))
         if key not in cache:
             it = ex.step(env)
-            cache[key] = it.best
+            modeled_ok = args.allow_modeled or not ex.profiles.data
+            cache[key] = it.best if (modeled_ok or it.status == "converged" or it.best_implemented is None) \
+                else it.best_implemented
         return cache[key]
 
     db = build_database(args.pipeline, args.system, oracle, grid, primary)
@@ -172,7 +177,9 @@ def main(argv=None):
     sp.add_argument("--param", default=""); sp.set_defaults(fn=cmd_count)
     sp = sub.add_parser("explore"); common(sp); sp.add_argument("--env", required=True); sp.set_defaults(fn=cmd_explore)
     sp = sub.add_parser("strategy"); common(sp); sp.add_argument("--sweep", required=True)
-    sp.add_argument("--grid", action="append"); sp.add_argument("--out"); sp.set_defaults(fn=cmd_strategy)
+    sp.add_argument("--grid", action="append"); sp.add_argument("--out")
+    sp.add_argument("--allow-modeled", action="store_true", help="also use mappings whose kernels are not profiled yet")
+    sp.set_defaults(fn=cmd_strategy)
     sp = sub.add_parser("project"); common(sp, system=False); sp.add_argument("--systems", required=True)
     sp.add_argument("--sweep", required=True); sp.set_defaults(fn=cmd_project)
     args = p.parse_args(argv)

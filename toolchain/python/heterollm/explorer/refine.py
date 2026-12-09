@@ -158,7 +158,8 @@ class Explorer:
         cal = {}
         for l in self.locations:
             ratios = [v / base.modeled_latency(s, l) for (s, ll), v in measured.items()
-                      if ll == l and base.modeled_latency(s, l) > 0]
+                      if ll == l and base.modeled_latency(s, l) > 0 and not
+                      (self.scope == "decode" and self.graph.phase(s) == "memory")]
             if ratios:
                 cal[l] = max(1.0, statistics.median(ratios))
         return cal
@@ -181,7 +182,7 @@ class Explorer:
                 table[(s, l)] = (e.latency_s, e.source)
         it = Iteration("converged", best, impl, table, calibration=model.calibration)
         missing = [(s, best.plan["stages"][s]) for s in self.graph.stages
-                   if best.stages[s].source != "profiled"]
+                   if (s, best.plan["stages"][s]) not in self.profiles.data]  # implemented = profiled
         worth_it = impl is None or best.total_s * (1.0 + self.margin) < impl.total_s
         if missing and worth_it:
             it.status = "implement"

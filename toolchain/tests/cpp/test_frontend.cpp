@@ -168,6 +168,13 @@ TEST_CASE("execute checks residency and dispatches by location") {
     CHECK_THROWS_AS(rel->execute(idx, q, s), LocationError);  // query not on DF
     q.copy(Location::DENSE, Location::DF);
     rel->execute(idx, q, s);
+    CHECK(rel->native_calls == 0);  // emulated DF: native kernels need the real device handler
+    struct RealDF : EmulatedHandler {
+        RealDF() : EmulatedHandler(Location::DF) {}
+        bool emulated() const override { return false; }
+    };
+    UnifiedRuntime::get().set_handler(std::make_shared<RealDF>());
+    rel->execute(idx, q, s);
     CHECK(rel->native_calls == 1);  // native dataflow kernel
     CHECK(s.residency() == std::vector<Location>{Location::DF});  // outputs inherit the producer's placement
     CHECK(s.to_vector() == std::vector<float>{2, 4});

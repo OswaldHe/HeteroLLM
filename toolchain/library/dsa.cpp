@@ -107,8 +107,22 @@ Pipeline make(const runtime::Params& p) {
     Config c = Config::from(p);
     if (c.d_index % 2) throw FormatError("dsa: d_index must be even");
     auto w = p.array_or_random("w_index", {c.d_latent, c.d_index}, c.seed + 101, 1.0f / std::sqrt(float(c.d_latent)));
-    return compose_pipe(std::make_shared<IndexKeyProjection>(c, std::move(w)), std::make_shared<LightningIndexer>(c),
-                        std::make_shared<TopK>(c.top_k), std::make_shared<SparseLatentAttention>(c));
+    auto prep = std::make_shared<IndexKeyProjection>(c, std::move(w));
+    auto rel = std::make_shared<LightningIndexer>(c);
+    auto topk = std::make_shared<TopK>(c.top_k);
+    auto apply = std::make_shared<SparseLatentAttention>(c);
+    // indexer = "separate" (4 stages) | "fused" (ComputeRel+Retrieval fused) | "fpga" (fused, U55C kernel)
+    const std::string indexer = p.gets("indexer", "separate");
+    if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+        return compose_pipe(prep, make_fpga_indexer(rel, topk, c), apply);
+#else
+        throw NotImplementedError("dsa: indexer=fpga needs a build with TAPA=1");
+#endif
+    }
+    if (indexer == "fused") return compose_pipe(prep, fuse(rel, topk, "compute_rel+retrieval"), apply);
+    if (indexer != "separate") throw FormatError("dsa: unknown indexer '" + indexer + "'");
+    return compose_pipe(prep, rel, topk, apply);
 }
 
 void register_pipeline() {

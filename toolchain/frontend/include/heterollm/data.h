@@ -199,7 +199,12 @@ public:
             if (o != l) release(o);
         residency_ = loc_bit(l);
         home_ = l;
+        ++version_;
     }
+
+    /// Incremented whenever the content may change (production, host writes);
+    /// kernels use it to cache device-specific layouts of persistent data.
+    uint64_t version() const { return version_; }
 
     // ---- raw host interop (Python boundary, tests) -------------------------
     void set_field_from_host(size_t i, const void* src, DType dtype, const std::vector<size_t>& shape,
@@ -211,6 +216,7 @@ public:
         if (i == 0 || !resident_on(dst)) bind(dst);
         resize_field_(i, shape);
         write_from_host_(f, dst, src);
+        ++version_;
     }
 
     void read_field_to_host(size_t i, void* dst) const {
@@ -218,14 +224,7 @@ public:
         if (!f.bytes()) return;
         if (!residency_) throw LocationError(type_name() + " holds no data");
         Location src = first_resident_();
-        auto& buf = *f.replicas[static_cast<size_t>(src)];
-        if (buf.host_accessible()) {
-            std::memcpy(dst, buf.data(), f.bytes());
-        } else {
-            HostBuffer tmp(Location::HOST, f.bytes());
-            UnifiedRuntime::get().transfer(buf, tmp, f.bytes(), "");
-            std::memcpy(dst, tmp.data(), f.bytes());
-        }
+        f.replicas[static_cast<size_t>(src)]->read_to_host(dst, f.bytes());
     }
 
 protected:
@@ -260,15 +259,7 @@ protected:
     }
 
     void write_from_host_(Field& f, Location dst, const void* src) {
-        if (!f.bytes()) return;
-        auto& buf = *f.replicas[static_cast<size_t>(dst)];
-        if (buf.host_accessible()) {
-            std::memcpy(buf.data(), src, f.bytes());
-        } else {
-            HostBuffer tmp(Location::HOST, f.bytes());
-            std::memcpy(tmp.data(), src, f.bytes());
-            UnifiedRuntime::get().transfer(tmp, buf, f.bytes(), "");
-        }
+        if (f.bytes()) f.replicas[static_cast<size_t>(dst)]->write_from_host(src, f.bytes());
     }
 
 private:
@@ -297,6 +288,7 @@ private:
     std::vector<Field> fields_;
     Location home_ = Location::HOST;
     uint8_t residency_ = loc_bit(Location::HOST);
+    uint64_t version_ = 0;
 };
 
 // ---------------------------------------------------------------------------

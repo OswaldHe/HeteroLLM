@@ -18,7 +18,7 @@ import os
 import warnings
 from typing import Any, Dict, Iterable, Optional, Sequence, Union
 
-__all__ = ["load", "list_pipelines", "system_signature", "Module", "LocationError", "STRATEGY_DIR"]
+__all__ = ["load", "init_devices", "list_pipelines", "system_signature", "Module", "LocationError", "STRATEGY_DIR"]
 
 STRATEGY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "strategies")
 
@@ -51,8 +51,25 @@ def _strategy_path(name: str, system: str) -> str:
     return os.path.join(STRATEGY_DIR, f"{name}.{system}.json")
 
 
+def init_devices(dense: str = "auto", df: str = "emulated", bitstream: str = "", gpu: int = 0,
+                 df_name: str = "u55c") -> str:
+    """Set up the unified runtime's device handlers (process-wide).
+
+    dense: "hip" | "emulated" | "auto" (HIP when built with it and a GPU is visible)
+    df:    "tapa" (FPGA kernels through TAPA; empty bitstream = software simulation) | "emulated"
+    Returns the resulting system signature, e.g. "mi210+u55c".
+    """
+    c = _core()
+    c.reset_devices()
+    if dense == "hip" or (dense == "auto" and c.hip_available()):
+        c.install_hip(gpu)
+    if df == "tapa":
+        c.install_tapa(df_name, bitstream)
+    return c.system_signature()
+
+
 def load(name: str, *, strategy: Union[str, dict, None] = "auto", plan: Optional[dict] = None,
-         system: Optional[str] = None, **params) -> "Module":
+         system: Optional[str] = None, devices: Optional[dict] = None, **params) -> "Module":
     """Initialize a pipeline instance, its devices and communication channels.
 
     strategy: "auto" (database for the detected / given system, if any), a path,
@@ -60,8 +77,12 @@ def load(name: str, *, strategy: Union[str, dict, None] = "auto", plan: Optional
     plan:     a fixed deployment plan (disables runtime scheduling).
     system:   override the detected system signature when picking the database
               (e.g. run the "mi210_u55c" strategy on emulated devices).
+    devices:  keyword arguments of init_devices (e.g. {"dense": "hip", "df": "tapa",
+              "bitstream": "indexer.xclbin"}); None keeps the current handlers.
     params:   pipeline parameters (sizes, top_k, weights as float arrays, ...).
     """
+    if devices is not None:
+        init_devices(**devices)
     dep = _core().Deployment(name, params)
     mod = Module(name, dep)
     if plan is not None:
@@ -69,7 +90,7 @@ def load(name: str, *, strategy: Union[str, dict, None] = "auto", plan: Optional
     elif strategy is not None:
         db = None
         if strategy == "auto":
-            path = _strategy_path(name, system or system_signature())
+            path = _strategy_path(name, (system or system_signature()).replace("+", "_"))
             if os.path.exists(path):
                 with open(path) as f:
                     db = json.load(f)

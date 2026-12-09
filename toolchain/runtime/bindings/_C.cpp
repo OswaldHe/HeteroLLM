@@ -12,6 +12,7 @@
 #include <pybind11/stl.h>
 
 #include "heterollm/heterollm.h"
+#include "heterollm/runtime/devices.h"
 #include "heterollm/runtime/registry.h"
 #include "heterollm/runtime/strategy.h"
 
@@ -146,6 +147,12 @@ PYBIND11_MODULE(_C, m) {
         return out;
     });
     m.def("system_signature", [] { return UnifiedRuntime::get().system_signature(); });
+    m.def("hip_available", &hip::available, "built with HIP=1 and a GPU is visible");
+    m.def("install_hip", &hip::install, py::arg("device") = 0, "install the HIP dense handler");
+    m.def("tapa_available", &tapa_df::available, "built with TAPA=1");
+    m.def("install_tapa", &tapa_df::install, py::arg("name") = "u55c", py::arg("bitstream") = "",
+          "install the TAPA dataflow handler (empty bitstream = software simulation)");
+    m.def("reset_devices", [] { UnifiedRuntime::get().reset(); }, "back to emulated devices");
 
     py::class_<Deployment>(m, "Deployment")
         .def(py::init([](const std::string& name, const py::dict& params) {

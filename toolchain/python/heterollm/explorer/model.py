@@ -131,7 +131,14 @@ class CostModel:
             return self._stage_cache[key]
         dev = self.system.device(loc)
         if (stage, loc) in self.measured:
-            est = StageEstimate(stage, loc, self.measured[(stage, loc)], source="profiled")
+            m = self.measured[(stage, loc)]
+            if self.step is not None and self.graph.phase(stage) == "memory" and math.isfinite(m):
+                # Decode scope charges the memory phase per appended entry: scale the
+                # stage's own full-length measurement by incremental/full modeled work.
+                full = roofline(self.profile.stages[stage], dev, onchip)[0]
+                inc = roofline(self.stage_counts(stage), dev, onchip)[0]
+                m = dev.launch_s + max(0.0, m - dev.launch_s) * (inc / full if full > 0 else 0.0)
+            est = StageEstimate(stage, loc, m, source="profiled")
         else:
             lat, comp, mem = roofline(self.stage_counts(stage), dev, onchip)
             f = self.calibration.get(loc, 1.0)

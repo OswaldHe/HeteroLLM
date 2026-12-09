@@ -50,6 +50,17 @@ inline int64_t env_get(const runtime::Env& env, const std::string& k, int64_t de
     return it == env.end() ? def : it->second;
 }
 
+// ---- native kernels -------------------------------------------------------------
+
+#ifdef HETEROLLM_WITH_HIP
+/// Declares the stage's dense (HIP) kernel native; no-op without HIP=1.
+#define HETEROLLM_NATIVE_DENSE() this->declare_native({::heterollm::Location::DENSE})
+/// Stable top-k of each row of a device float matrix [B, N] (library/hip/dsa_hip.cpp).
+void hip_topk_f32(const float* score, size_t B, size_t N, size_t K, int32_t* out);
+#else
+#define HETEROLLM_NATIVE_DENSE() ((void)0)
+#endif
+
 // ---- reusable stages ----------------------------------------------------------
 
 /// Top-k retrieval (mode=index) over Score [N] or [B, N] -> RetIndex [k] or [B, k].
@@ -57,10 +68,25 @@ template <typename ScoreT, typename IndexT>
 class TopKRetrieval : public Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX> {
 public:
     explicit TopKRetrieval(size_t k, std::string name = "retrieval")
-        : Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX>(std::move(name)), k_(k) {}
+        : Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX>(std::move(name)), k_(k) {
+        if constexpr (kFloatTopK) HETEROLLM_NATIVE_DENSE();
+    }
     size_t k() const { return k_; }
 
 protected:
+    static constexpr bool kFloatTopK = std::is_same_v<typename ScoreT::value_type, float> &&
+                                       std::is_same_v<typename IndexT::value_type, int32_t>;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const ScoreT& s, IndexT& idx) override {
+        if constexpr (kFloatTopK) {
+            const bool batched = s.shape().size() == 2;
+            const size_t B = batched ? s.dim(0) : 1, N = s.shape().back(), kk = std::min(k_, N);
+            idx.resize(batched ? std::vector<size_t>{B, kk} : std::vector<size_t>{kk});
+            hip_topk_f32(s.data(this->here()), B, N, kk, idx.data(this->here()));
+        }
+    }
+#endif
+
     void run_ref_kernel(const ScoreT& s, IndexT& idx) override {
         const bool batched = s.shape().size() == 2;
         const size_t B = batched ? s.dim(0) : 1;

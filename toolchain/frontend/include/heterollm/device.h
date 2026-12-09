@@ -39,6 +39,12 @@ public:
     Location location() const { return loc_; }
     size_t bytes() const { return bytes_; }
 
+    /// Host <-> buffer copies (device buffers override; host buffers memcpy).
+    virtual void read_to_host(void* dst, size_t n) { std::memcpy(dst, data(), n); }
+    virtual void write_from_host(const void* src, size_t n) { std::memcpy(data(), src, n); }
+    /// Direct device-to-device path (e.g. GPU<->FPGA P2P); false = not available.
+    virtual bool copy_to_peer(DeviceBuffer& /*dst*/, size_t /*n*/) { return false; }
+
 private:
     Location loc_;
     size_t bytes_;
@@ -103,14 +109,22 @@ public:
     virtual void transfer(DeviceBuffer& src, DeviceBuffer& dst, size_t bytes) = 0;
 };
 
-/// memcpy between host-accessible buffers.
+/// Generic communication: memcpy between host-accessible buffers, the
+/// buffers' own host copies otherwise, a peer path (P2P) when both device
+/// buffers support it, and host staging as the last resort.
 class HostCommHandler : public CommHandler {
 public:
     std::string name() const override { return "host"; }
     void transfer(DeviceBuffer& src, DeviceBuffer& dst, size_t bytes) override {
-        if (!src.host_accessible() || !dst.host_accessible())
-            throw NotImplementedError("host comm handler cannot reach device memory; install a device comm handler");
-        if (bytes) std::memcpy(dst.data(), src.data(), bytes);
+        if (!bytes) return;
+        if (src.host_accessible() && dst.host_accessible()) std::memcpy(dst.data(), src.data(), bytes);
+        else if (dst.host_accessible()) src.read_to_host(dst.data(), bytes);
+        else if (src.host_accessible()) dst.write_from_host(src.data(), bytes);
+        else if (!src.copy_to_peer(dst, bytes)) {
+            HostBuffer staging(Location::HOST, bytes);
+            src.read_to_host(staging.data(), bytes);
+            dst.write_from_host(staging.data(), bytes);
+        }
     }
 };
 
