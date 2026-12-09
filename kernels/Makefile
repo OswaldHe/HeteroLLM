@@ -61,10 +61,19 @@ hls-u55c-lserve-long: indexer_lserve_long.h
 PLATFORM ?= xilinx_u55c_gen3x16_xdma_3_202210_1
 VPP ?= v++
 hls-u55c-bm25-pre: bm25/indexer_bm25_pre.h
-	$(TOOL) compile --top bm25_pre_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o bm25/bm25_pre_top.xo
+	$(TOOL) --work-dir bm25/work.bm25_pre compile --top bm25_pre_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o bm25/bm25_pre_top.xo
 
 xclbin-u55c-bm25-pre: bm25/bm25_pre_top.xo bm25/bm25_pre_link.cfg
-	$(VPP) --link --target hw --platform $(PLATFORM) --config bm25/bm25_pre_link.cfg -o bm25/bm25_pre_top.xclbin $<
+	$(VPP) --link --target hw --platform $(PLATFORM) --config bm25/bm25_pre_link.cfg --temp_dir bm25/_x.bm25_pre \
+		--log_dir bm25/_x.bm25_pre/logs --report_dir bm25/_x.bm25_pre/reports -o bm25/bm25_pre_top.xclbin $<
+
+# HeteroLLM LServe page-bound kernel (lserve/lserve_bound.h).
+hls-u55c-lserve-bound: lserve/lserve_bound.h
+	$(TOOL) --work-dir lserve/work.lserve_bound compile --top lserve_bound_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o lserve/lserve_bound_top.xo
+
+xclbin-u55c-lserve-bound: lserve/lserve_bound_top.xo lserve/lserve_bound_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config lserve/lserve_bound_link.cfg --temp_dir lserve/_x.lserve_bound \
+		--log_dir lserve/_x.lserve_bound/logs --report_dir lserve/_x.lserve_bound/reports -o lserve/lserve_bound_top.xclbin $<
 
 hls-u55c-bm25: indexer_bm25.h
 	$(TOOL) compile --top $(TOP) --platform xilinx_u55c_gen3x16_xdma_3_202210_1 -f $< -o $(TOP).xo

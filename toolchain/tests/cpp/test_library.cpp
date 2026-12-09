@@ -182,17 +182,17 @@ TEST_CASE("seer_threshold selects exactly the blocks above the threshold") {
     CHECK(std::accumulate(prob.begin(), prob.end(), 0.0) == doctest::Approx(1.0));
 }
 
-TEST_CASE("lserve page scores upper-bound every token score in the page") {
+TEST_CASE("lserve page bounds upper-bound every (quantized) token score in the page") {
     Pipeline p = run("lserve", nullptr);
     auto& kv = p.get<KVCache>();
     auto k = kv.to_vector();
-    auto q = p.get<AttnQuery>().to_vector();
+    auto qi = p.get<AttnQuery>().field_to_vector<int16_t>(1);
     auto bound = p.get<lib::lserve::PageScore>().to_vector();
     const size_t D = kv.head_dim(), page = 16;
     for (size_t r = 0; r < kv.length(); r += 37) {
         double s = 0;
-        for (size_t d = 0; d < D; ++d) s += q[d] * k[r * D + d];
-        CHECK(s <= bound[r / page] + 1e-4);
+        for (size_t d = 0; d < D; ++d) s += double(qi[d]) * lib::quantize_int16(k[r * D + d] * 64.0f);
+        CHECK(s <= bound[r / page]);
     }
 }
 

@@ -1,0 +1,34 @@
+#!/bin/bash
+# Board-free hardware flow of a HeteroLLM FPGA kernel: TAPA HLS -> .xo, fast RTL
+# cosim of the .xo against the framework's functional definition (tests/hw),
+# then v++ link -> .xclbin. Submit from the repo root:
+#   sbatch --export=ALL,KERNEL=bm25-pre      toolchain/tools/fpga_flow.sbatch
+#   sbatch --export=ALL,KERNEL=lserve-bound  toolchain/tools/fpga_flow.sbatch
+#SBATCH -J fpga-flow
+#SBATCH -p batch
+#SBATCH -c 16
+#SBATCH --mem=96G
+#SBATCH -t 2-00:00:00
+#SBATCH -o toolchain/build/fpga_flow/%x.%j.out
+set -eo pipefail
+ROOT=$(pwd)
+source /etc/profile.d/lmod.sh 2>/dev/null || true
+module load xilinx/vivado/2023.2 2>/dev/null || true
+export PATH=$HOME/.rapidstream-tapa/usr/bin:/mnt/software/xilinx/Vitis/2023.2/bin:$PATH
+source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1 || true
+export PLATFORM_REPO_PATHS=/opt/xilinx/platforms:/mnt/nas0/software/Xilinx/platforms
+set -x
+date
+case "$KERNEL" in
+  bm25-pre)     XO=bm25/bm25_pre_top.xo;        ENV=HETEROLLM_BM25_BITSTREAM;   TC="hw: U55C BM25*" ;;
+  lserve-bound) XO=lserve/lserve_bound_top.xo;  ENV=HETEROLLM_LSERVE_BITSTREAM; TC="hw: the U55C LServe*" ;;
+  *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
+esac
+cd "$ROOT/kernels" && make hls-u55c-$KERNEL
+date
+cd "$ROOT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
+env $ENV="$ROOT/kernels/$XO" ./build-tapa/heterollm_tests -tc="$TC" || echo "COSIM FAILED"
+date
+cd "$ROOT/kernels" && make xclbin-u55c-$KERNEL
+date
+ls -la "$ROOT/kernels/${XO%.xo}."*

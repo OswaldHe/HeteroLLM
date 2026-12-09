@@ -1,0 +1,81 @@
+// Native LServe / SeerAttention kernels against the functional definitions:
+// HIP kernels on a real GPU (HIP=1) and the LServe page-bound kernel on the
+// U55C through TAPA (TAPA=1; csim unless HETEROLLM_LSERVE_BITSTREAM is set).
+#include <cstdlib>
+
+#include "doctest.h"
+#include "heterollm/runtime/devices.h"
+#include "sparse_attention.h"
+
+using namespace heterollm;
+using namespace heterollm::lib;
+
+namespace {
+
+struct DeviceGuard {
+    ~DeviceGuard() { UnifiedRuntime::get().reset(); }
+};
+
+Pipeline run(const std::string& name, runtime::Params p, const Plan* plan) {
+    auto& e = runtime::Registry::get().at(name);
+    Pipeline pipe = e.make(p);
+    e.example_inputs(pipe, {{"seq_len", 16384}}, 9, p);
+    if (plan) pipe.apply_plan(pipe.insert_transfers(*plan));
+    pipe.read_memory();
+    pipe.forward();
+    return pipe;
+}
+
+template <typename T> std::vector<T> out_of(Pipeline& p, const std::string& slot) {
+    std::vector<T> v(p.data(slot).field(0).numel());
+    p.data(slot).read_field_to_host(0, v.data());
+    return v;
+}
+
+void check_close(const std::vector<float>& a, const std::vector<float>& b) {
+    REQUIRE(a.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) CHECK(a[i] == doctest::Approx(b[i]).epsilon(1e-3));
+}
+
+}  // namespace
+
+TEST_CASE("hw: HIP kernels of LServe and SeerAttention-R match the functional definitions") {
+    if (!hip::available()) {
+        MESSAGE("no HIP GPU visible: skipped");
+        return;
+    }
+    runtime::register_library();
+    for (std::string name : {"lserve", "seer_topk", "seer_threshold"}) {
+        CAPTURE(name);
+        DeviceGuard guard;
+        runtime::Params p;
+        if (name == "seer_threshold") p.num["threshold"] = 0.004;  // ~1/256 blocks: a non-empty selection
+        Pipeline ref = run(name, p, nullptr);
+        hip::install(0);
+        Plan dense = ref.uniform_plan(Location::DENSE);
+        Pipeline g = run(name, p, &dense);
+        if (name == "lserve") CHECK(out_of<int16_t>(g, "memory_index") == out_of<int16_t>(ref, "memory_index"));
+        CHECK(out_of<int32_t>(g, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+        check_close(out_of<float>(g, "output"), out_of<float>(ref, "output"));
+    }
+}
+
+#ifdef HETEROLLM_WITH_TAPA
+TEST_CASE("hw: the U55C LServe page-bound kernel matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_LSERVE_BITSTREAM");
+    runtime::Params p;
+    Pipeline ref = run("lserve", p, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str = {{"indexer", "fpga"}};
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    Pipeline f = run("lserve", p, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+    CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
+}
+#endif

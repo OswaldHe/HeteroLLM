@@ -23,7 +23,7 @@ void check(hipError_t e, const char* what) {
 constexpr int kWave = 64;
 
 __device__ inline int16_t quantize16(float v) {
-    float r = rintf(v);
+    float r = roundf(v);  // half away from zero, like std::round on the host
     return static_cast<int16_t>(fminf(32767.0f, fmaxf(-32768.0f, r)));
 }
 

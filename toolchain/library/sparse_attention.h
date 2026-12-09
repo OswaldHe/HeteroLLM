@@ -21,8 +21,8 @@ namespace lib {
 
 namespace lserve {
 
-/// Per-page [min; max] key vectors: [n_pages, 2, D].
-class PageMinMax : public MemoryIndex<float> {
+/// Per-page [min; max] key vectors, int16 (keys x index_scale, rounded): [n_pages, 2, D].
+class PageMinMax : public MemoryIndex<int16_t> {
 public:
     std::string type_name() const override { return "PageMinMax"; }
 };
@@ -33,19 +33,39 @@ public:
 
 class PageIndexBuilder : public PrepareMem<KVCache, PageMinMax> {
 public:
-    explicit PageIndexBuilder(size_t page) : page_(page) {}
+    PageIndexBuilder(size_t page, float scale) : page_(page), scale_(scale) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const KVCache& kv, PageMinMax& idx) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, PageMinMax& idx) override;
+#endif
 
 private:
     size_t page_;
+    float scale_;
 };
 
+/// LServe page bound sum_d max(q_d min_d, q_d max_d) on int16 data (exact int64), as float.
 class MinMaxScore : public ComputeRel<PageMinMax, AttnQuery, PageScore> {
+public:
+    MinMaxScore() { HETEROLLM_NATIVE_DENSE(); }
+
 protected:
     void run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, PageScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const PageMinMax& idx, const AttnQuery& q, PageScore& s) override;
+#endif
 };
+
+using PageTopK = TopKRetrieval<PageScore, BlockIds>;
+using BoundTopK = Fused<MinMaxScore, PageTopK>;
+
+#ifdef HETEROLLM_WITH_TAPA
+/// Page bound + top-k on the U55C (kernels/lserve/lserve_bound.h).
+std::shared_ptr<BoundTopK> make_fpga_lserve(std::shared_ptr<MinMaxScore> score, std::shared_ptr<PageTopK> topk,
+                                            size_t top_k);
+#endif
 
 void register_pipeline();
 
@@ -75,27 +95,46 @@ public:
 
 class GateKeyBuilder : public PrepareMem<KVCache, GateKeys> {
 public:
-    GateKeyBuilder(size_t block, size_t d_gate, std::vector<float> w) : block_(block), d_gate_(d_gate), w_(std::move(w)) {}
+    GateKeyBuilder(size_t block, size_t d_gate, std::vector<float> w) : block_(block), d_gate_(d_gate), w_(std::move(w)) {
+        HETEROLLM_NATIVE_DENSE();
+    }
 
 protected:
     void run_ref_kernel(const KVCache& kv, GateKeys& g) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, GateKeys& g) override;
+#endif
 
 private:
     size_t block_, d_gate_;
-    std::vector<float> w_;  ///< [D, d_gate]
+    std::vector<float> w_;                 ///< [D, d_gate]
+    std::shared_ptr<DeviceBuffer> w_dev_;  ///< weights resident on the dense unit
 };
 
 class GateScore : public ComputeRel<GateKeys, SeerQuery, BlockScore> {
+public:
+    GateScore() { HETEROLLM_NATIVE_DENSE(); }
+
 protected:
     void run_ref_kernel(const GateKeys& g, const SeerQuery& q, BlockScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const GateKeys& g, const SeerQuery& q, BlockScore& s) override;
+#endif
 };
 
 class BlockAttention : public ApplyMem<KVCache, BlockIds, NoData, SeerQuery, SeerOutput, RetMode::INDEX> {
 public:
-    explicit BlockAttention(size_t block) : block_(block) {}
+    explicit BlockAttention(size_t block) : block_(block) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const KVCache& kv, const BlockIds& ids, const SeerQuery& q, SeerOutput& out) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, const BlockIds& ids, const SeerQuery& q, SeerOutput& out) override {
+        out.resize({kv.head_dim()});
+        hip_block_attention(q.data(here()), kv.data(here()), kv.field_data<float>(1, here()), kv.length(),
+                            kv.head_dim(), ids.data(here()), ids.numel(), block_, out.data(here()));
+    }
+#endif
 
 private:
     size_t block_;

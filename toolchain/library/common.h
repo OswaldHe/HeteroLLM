@@ -11,6 +11,7 @@
 #define HETEROLLM_LIBRARY_COMMON_H_
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <random>
@@ -87,6 +88,13 @@ inline int64_t env_get(const runtime::Env& env, const std::string& k, int64_t de
 #define HETEROLLM_NATIVE_DENSE() this->declare_native({::heterollm::Location::DENSE})
 /// Stable top-k of each row of a device float matrix [B, N] (library/hip/dsa_hip.cpp).
 void hip_topk_f32(const float* score, size_t B, size_t N, size_t K, int32_t* out);
+/// Ascending indices i with score[i] >= threshold, as a device scratch pointer; returns the count.
+size_t hip_threshold_f32(const float* score, size_t n, float threshold, const int32_t** selected);
+/// Device-to-device copy.
+void hip_copy(void* dst, const void* src, size_t bytes);
+/// Softmax attention of q [D] over the rows of the selected blocks (library/hip/sparse_hip.cpp).
+void hip_block_attention(const float* q, const float* keys, const float* values, size_t len, size_t d,
+                         const int32_t* blocks, size_t nblocks, size_t block_size, float* out);
 #else
 #define HETEROLLM_NATIVE_DENSE() ((void)0)
 #endif
@@ -137,9 +145,21 @@ template <typename ScoreT, typename IndexT>
 class ThresholdRetrieval : public Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX> {
 public:
     explicit ThresholdRetrieval(float threshold, std::string name = "retrieval")
-        : Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX>(std::move(name)), threshold_(threshold) {}
+        : Retrieval<ScoreT, NoData, IndexT, NoData, RetMode::INDEX>(std::move(name)), threshold_(threshold) {
+        if constexpr (std::is_same_v<typename ScoreT::value_type, float>) HETEROLLM_NATIVE_DENSE();
+    }
 
 protected:
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const ScoreT& s, IndexT& idx) override {
+        if constexpr (std::is_same_v<typename ScoreT::value_type, float>) {
+            const int32_t* sel = nullptr;
+            const size_t n = hip_threshold_f32(s.data(this->here()), s.numel(), threshold_, &sel);
+            idx.resize({n});
+            hip_copy(idx.data(this->here()), sel, n * sizeof(int32_t));
+        }
+    }
+#endif
     void run_ref_kernel(const ScoreT& s, IndexT& idx) override {
         const size_t N = s.numel();
         std::vector<int32_t> tmp(N);
@@ -164,11 +184,17 @@ public:
     }
 };
 
-/// Single attention query vector [D].
+/// Attention query q [D] and field 1 q_index: q quantized to int16 for page scoring [D].
 class AttnQuery : public InputQuery<float> {
 public:
+    AttnQuery() { add_typed_field<int16_t>("q_index"); }
     std::string type_name() const override { return "AttnQuery"; }
 };
+
+inline int16_t quantize_int16(float v) {
+    const float r = std::round(v);
+    return static_cast<int16_t>(std::min(32767.0f, std::max(-32768.0f, r)));
+}
 
 /// Attention output [D].
 class AttnOutput : public Output<float> {
@@ -186,9 +212,18 @@ public:
 class BlockSparseAttention : public ApplyMem<KVCache, BlockIds, NoData, AttnQuery, AttnOutput, RetMode::INDEX> {
 public:
     explicit BlockSparseAttention(size_t block_size, std::string name = "apply_mem")
-        : ApplyMem(std::move(name)), block_size_(block_size) {}
+        : ApplyMem(std::move(name)), block_size_(block_size) {
+        HETEROLLM_NATIVE_DENSE();
+    }
 
 protected:
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const KVCache& kv, const BlockIds& blocks, const AttnQuery& q, AttnOutput& out) override {
+        out.resize({kv.head_dim()});
+        hip_block_attention(q.data(here()), kv.data(here()), kv.field_data<float>(1, here()), kv.length(),
+                            kv.head_dim(), blocks.data(here()), blocks.numel(), block_size_, out.data(here()));
+    }
+#endif
     void run_ref_kernel(const KVCache& kv, const BlockIds& blocks, const AttnQuery& q, AttnOutput& out) override {
         const size_t D = kv.head_dim();
         auto rows = block_rows(blocks.data(here()), blocks.numel(), block_size_, kv.length());
@@ -202,12 +237,17 @@ private:
     size_t block_size_;
 };
 
-/// Fill a KV cache and an attention query with synthetic data.
-inline void fill_kv_and_query(Pipeline& p, size_t L, size_t D, uint64_t seed) {
+/// Fill a KV cache and an attention query (with its int16 copy) with synthetic data.
+inline void fill_kv_and_query(Pipeline& p, size_t L, size_t D, uint64_t seed, float index_scale = 64.0f) {
     auto& kv = p.get<KVCache>();
     kv.assign(random_floats(L * D, seed), {L, D});
     kv.assign_field<float>(1, random_floats(L * D, seed + 1), {L, D});
-    p.get<AttnQuery>().assign(random_floats(D, seed + 2), {D});
+    auto q = random_floats(D, seed + 2);
+    std::vector<int16_t> qi(D);
+    for (size_t d = 0; d < D; ++d) qi[d] = quantize_int16(q[d] * index_scale);
+    auto& aq = p.get<AttnQuery>();
+    aq.assign(q, {D});
+    aq.assign_field<int16_t>(1, qi, {D});
 }
 
 }  // namespace lib

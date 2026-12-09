@@ -17,17 +17,22 @@ void PageIndexBuilder::run_ref_kernel(const KVCache& kv, PageMinMax& idx) {
     const size_t P = (L + page_ - 1) / page_;
     idx.resize({P, 2, D});
     const float* k = kv.data(here());
-    float* out = idx.data(here());
+    int16_t* out = idx.data(here());
+    std::vector<float> lo(D), hi(D);
     for (size_t p = 0; p < P; ++p) {
         for (size_t d = 0; d < D; ++d) {
-            out[(p * 2) * D + d] = k[(p * page_) * D + d];
-            out[(p * 2 + 1) * D + d] = k[(p * page_) * D + d];
+            lo[d] = k[(p * page_) * D + d];
+            hi[d] = k[(p * page_) * D + d];
         }
         for (size_t r = p * page_ + 1; r < std::min(L, (p + 1) * page_); ++r) {
             for (size_t d = 0; d < D; ++d) {
-                out[(p * 2) * D + d] = std::min(out[(p * 2) * D + d], k[r * D + d]);
-                out[(p * 2 + 1) * D + d] = std::max(out[(p * 2 + 1) * D + d], k[r * D + d]);
+                lo[d] = std::min(lo[d], k[r * D + d]);
+                hi[d] = std::max(hi[d], k[r * D + d]);
             }
+        }
+        for (size_t d = 0; d < D; ++d) {
+            out[(p * 2) * D + d] = quantize_int16(lo[d] * scale_);
+            out[(p * 2 + 1) * D + d] = quantize_int16(hi[d] * scale_);
         }
     }
 }
@@ -36,33 +41,49 @@ void MinMaxScore::run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, Page
     const size_t P = idx.dim(0);
     const size_t D = idx.dim(2);
     s.resize({P});
-    const float* mm = idx.data(here());
-    const float* qv = q.data(here());
+    const int16_t* mm = idx.data(here());
+    const int16_t* qv = q.field_data<int16_t>(1, here());
     float* out = s.data(here());
     for (size_t p = 0; p < P; ++p) {
-        float bound = 0.0f;
+        int64_t bound = 0;
         for (size_t d = 0; d < D; ++d) {
-            bound += std::max(qv[d] * mm[(p * 2) * D + d], qv[d] * mm[(p * 2 + 1) * D + d]);
+            int32_t a = qv[d] * mm[(p * 2) * D + d];
+            int32_t b = qv[d] * mm[(p * 2 + 1) * D + d];
+            bound += std::max(a, b);
         }
-        out[p] = bound;
+        out[p] = static_cast<float>(bound);
     }
 }
 
 void register_pipeline() {
     runtime::PipelineEntry e;
     e.name = "lserve";
-    e.description = "LServe: page min/max index, max-reduction scoring, top-k pages, block-sparse attention";
+    e.description = "LServe: int16 page min/max index, page upper-bound scoring, top-k pages, block-sparse attention";
     e.env_keys = {"seq_len"};
     e.make = [](const runtime::Params& p) {
         size_t page = static_cast<size_t>(p.geti("page_size", 16));
         size_t k = static_cast<size_t>(p.geti("top_k", 64));
-        return compose_pipe(std::make_shared<PageIndexBuilder>(page), std::make_shared<MinMaxScore>(),
-                            std::make_shared<TopKRetrieval<PageScore, BlockIds>>(k),
-                            std::make_shared<BlockSparseAttention>(page));
+        auto prep = std::make_shared<PageIndexBuilder>(page, static_cast<float>(p.get("index_scale", 64.0)));
+        auto score = std::make_shared<MinMaxScore>();
+        auto topk = std::make_shared<PageTopK>(k);
+        auto apply = std::make_shared<BlockSparseAttention>(page);
+        // indexer = "separate" | "fused" | "fpga" (U55C page-bound kernel)
+        const std::string indexer = p.gets("indexer", "separate");
+        if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+            return compose_pipe(prep, make_fpga_lserve(score, topk, k), apply);
+#else
+            throw NotImplementedError("lserve: indexer=fpga needs a build with TAPA=1");
+#endif
+        }
+        if (indexer == "fused") return compose_pipe(prep, fuse(score, topk, "compute_rel+retrieval"), apply);
+        if (indexer != "separate") throw FormatError("lserve: unknown indexer '" + indexer + "'");
+        return compose_pipe(prep, score, topk, apply);
     };
     e.example_inputs = [](Pipeline& p, const runtime::Env& env, uint64_t seed, const runtime::Params& params) {
         fill_kv_and_query(p, static_cast<size_t>(env_get(env, "seq_len", 4096)),
-                          static_cast<size_t>(params.geti("head_dim", 128)), seed);
+                          static_cast<size_t>(params.geti("head_dim", 128)), seed,
+                          static_cast<float>(params.get("index_scale", 64.0)));
     };
     e.detect_env = [](Pipeline& p) { return runtime::Env{{"seq_len", static_cast<int64_t>(p.get<KVCache>().length())}}; };
     runtime::Registry::get().add(std::move(e));
