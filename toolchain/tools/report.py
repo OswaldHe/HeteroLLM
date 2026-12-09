@@ -49,7 +49,10 @@ WORKLOADS = {
     "bm25_rag": ("bm25_rag", "top_k=16,indexer=fused", "num_docs", [100000, 1000000, 4000000], [2000, 4000, 8000],
                  "decode", _files("bm25_rag")),
     "bm25_rerank": ("bm25_rerank", "top_k=32,rerank_keep=4,indexer=fused", "num_docs", [100000, 1000000],
-                    [2000, 4000, 8000], "decode", _files("bm25_rerank")),
+                    [2000, 4000, 8000], "decode",
+                    # same U55C stage as bm25_rag (the kernel's top-64; the pipeline keeps 32)
+                    ["bm25_rerank.mi210.json", "bm25_rag.u55c_cosim.json", "bm25_rerank.u55c_cosim.json",
+                     "bm25_rerank.mi210_u55c.json"]),
     "hmt": ("hmt", "d_model=4096,d_key=128,segment_len=512,indexer=fused", "num_memories", [1024, 8192, 65536],
             [256, 512, 1024], "all", _files("hmt")),
     "engram": ("engram", "variant=deepseek,indexer=fused", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),

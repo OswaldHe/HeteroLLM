@@ -78,17 +78,15 @@ protected:
 private:
     // ---- software simulation / fast cosim through TAPA ----
     void run_tapa_(const std::string& bit, const std::vector<uint64_t>& bits, std::vector<int32_t>& topk) {
-        std::vector<ap_uint<512>> bitmap(65536 / 512, ap_uint<512>(0));  // ap_uint does not zero itself
-        for (int w = 0; w < 65536 / 64; ++w)
-            for (int b = 0; b < 64; ++b)
-                if ((bits[w] >> b) & 1u) bitmap[w / 8][(w % 8) * 64 + b] = 1;
+        std::vector<ap_uint<512>> bitmap(65536 / 512);
+        for (int w = 0; w < 65536 / 64; ++w) bitmap[w / 8]((w % 8) * 64 + 63, (w % 8) * 64) = bits[w];
         std::vector<tapa::vec_t<int, 16>> ids(kTopK / 16);
         const int L = static_cast<int>(padded_), total = static_cast<int>(raw_[0].size() / 16);
         if (cfg_.manual()) {
             static_assert(kManualChannels == 4, "manual kernel layout");
-            std::vector<tapa::vec_t<int, 16>> df(65536 / 16);
-            for (int t = 0; t < 65536; ++t) df[t / 16][t % 16] = df_[t];
-            fpga::timed_invoke(bm25_manual_kernel::indexer_top, bit, L, total, tapa::read_only_mmap<tapa::vec_t<int, 16>>(df),
+            static_assert(sizeof(tapa::vec_t<int, 16>) == 64, "packed int lines");
+            fpga::timed_invoke(bm25_manual_kernel::indexer_top, bit, L, total,
+                         tapa::read_only_mmap<tapa::vec_t<int, 16>>(reinterpret_cast<tapa::vec_t<int, 16>*>(df_.data()), 65536 / 16),
                          tapa::read_only_mmap<ap_uint<512>>(bitmap), tapa::read_only_mmap<int>(inst_),
                          fpga::line_views<Line, kManualChannels>(raw_), tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
         } else {
@@ -113,27 +111,26 @@ private:
             }
             inst_bo_ = xrt_->buffer(a_inst, inst_.size() * 4);
             fpga::XrtKernel::upload(inst_bo_, inst_.data(), inst_.size() * 4);
-            bitmap_bo_ = xrt_->buffer(a_bitmap, 65536 / 8);
-            topk_bo_ = xrt_->buffer(a_topk, kTopK * 4);
+            bitmap_ = xrt_->mapped_buffer(a_bitmap, 65536 / 8);
+            topk_ = xrt_->mapped_buffer(a_topk, kTopK * 4);
             if (manual) {
                 df_bo_ = xrt_->buffer(2, 65536 * 4);
                 fpga::XrtKernel::upload(df_bo_, df_.data(), 65536 * 4);
             }
+            run_ = xrt::run(xrt_->kernel());  // arguments fixed per index version
+            run_.set_arg(0, static_cast<int>(padded_));
+            run_.set_arg(1, static_cast<int>(raw_[0].size() / 16));
+            if (manual) run_.set_arg(2, df_bo_);
+            run_.set_arg(a_bitmap, bitmap_.bo);
+            run_.set_arg(a_inst, inst_bo_);
+            for (int c = 0; c < C; ++c) run_.set_arg(a_doc + c, doc_bo_[c]);
+            run_.set_arg(a_topk, topk_.bo);
             xrt_version_ = packed_version_;
         }
-        fpga::XrtKernel::upload(bitmap_bo_, bits.data(), 65536 / 8);
-        const int L = static_cast<int>(padded_), total = static_cast<int>(raw_[0].size() / 16);
-        xrt::run run(xrt_->kernel());
-        run.set_arg(0, L);
-        run.set_arg(1, total);
-        if (manual) run.set_arg(2, df_bo_);
-        run.set_arg(a_bitmap, bitmap_bo_);
-        run.set_arg(a_inst, inst_bo_);
-        for (int c = 0; c < C; ++c) run.set_arg(a_doc + c, doc_bo_[c]);
-        run.set_arg(a_topk, topk_bo_);
-        run.start();
-        run.wait();
-        fpga::XrtKernel::download(topk_bo_, topk.data(), kTopK * 4);
+        bitmap_.write(bits.data(), 65536 / 8);
+        run_.start();
+        run_.wait();
+        topk_.read(topk.data(), kTopK * 4);
     }
 
     int channels() const { return cfg_.manual() ? kManualChannels : kPreChannels; }
@@ -190,7 +187,9 @@ private:
     uint64_t packed_version_ = ~0ull;
     std::shared_ptr<fpga::XrtKernel> xrt_;
     std::vector<xrt::bo> doc_bo_;
-    xrt::bo inst_bo_, bitmap_bo_, topk_bo_, df_bo_;
+    xrt::bo inst_bo_, df_bo_;
+    fpga::XrtKernel::Mapped bitmap_, topk_;
+    xrt::run run_;
     uint64_t xrt_version_ = ~0ull;
 };
 
