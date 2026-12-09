@@ -78,8 +78,9 @@ protected:
 private:
     // ---- software simulation / fast cosim through TAPA ----
     void run_tapa_(const std::string& bit, const std::vector<uint64_t>& bits, std::vector<int32_t>& topk) {
-        std::vector<ap_uint<512>> bitmap(65536 / 512);
-        for (int w = 0; w < 65536 / 64; ++w) bitmap[w / 8]((w % 8) * 64 + 63, (w % 8) * 64) = bits[w];
+        std::vector<ap_uint<512>> bitmap(65536 / 512, ap_uint<512>(0));  // ap_uint does not zero itself
+        for (int w = 0; w < 65536 / 64; ++w)  // only the query's few nonzero words (wide range writes are slow)
+            if (bits[w]) bitmap[w / 8]((w % 8) * 64 + 63, (w % 8) * 64) = bits[w];
         std::vector<tapa::vec_t<int, 16>> ids(kTopK / 16);
         const int L = static_cast<int>(padded_), total = static_cast<int>(raw_[0].size() / 16);
         if (cfg_.manual()) {

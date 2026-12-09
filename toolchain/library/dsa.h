@@ -92,7 +92,10 @@ private:
 
 class LightningIndexer : public ComputeRel<KeyIndex, Query, IndexScore> {
 public:
-    explicit LightningIndexer(const Config& c) : cfg_(c) { HETEROLLM_NATIVE_DENSE(); }
+    explicit LightningIndexer(const Config& c) : cfg_(c) {  // q_index and w_index (fields 0, 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<Query>(3);
+    }
 
 protected:
     void run_ref_kernel(const KeyIndex& idx, const Query& q, IndexScore& s) override;
@@ -108,7 +111,10 @@ using TopK = TopKRetrieval<IndexScore, TopKIds>;
 
 class SparseLatentAttention : public ApplyMem<LatentKV, TopKIds, NoData, Query, AttnOut, RetMode::INDEX> {
 public:
-    explicit SparseLatentAttention(const Config& c) : cfg_(c) { HETEROLLM_NATIVE_DENSE(); }
+    explicit SparseLatentAttention(const Config& c) : cfg_(c) {  // q_attn (field 2)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<Query>(4);
+    }
 
 protected:
     void run_ref_kernel(const LatentKV& kv, const TopKIds& ids, const Query& q, AttnOut& out) override;
