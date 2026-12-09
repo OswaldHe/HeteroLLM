@@ -36,6 +36,8 @@ def main():
     ap.add_argument("--sweep", required=True, help="key=v1,v2,... (other env keys: --env)")
     ap.add_argument("--env", default="")
     ap.add_argument("--repeat", type=int, default=10)
+    ap.add_argument("--warmup", type=int, default=1,
+                    help="untimed warm-up rounds (0 for RTL co-simulation: nothing to warm, each call is minutes)")
     ap.add_argument("--memory-repeat", type=int, default=None,
                     help="timed read_memory() runs (default: --repeat); 1 for slow host-side index builds")
     ap.add_argument("--energy", type=float, default=0.0,
@@ -80,14 +82,14 @@ def main():
         for plan in plans:
             m.set_plan(plan)
             samples = {}
-            for i in range(args.repeat + 1):
+            for i in range(args.warmup + args.repeat):
                 stats = []
-                if i <= mem_repeat:
+                if i < args.warmup or i - args.warmup < mem_repeat:
                     stats.append(m.read_memory())
                     m.forward()  # settle: DF wrappers pack the new memory version outside the timed forward
                 m.forward()
                 stats.append(m.last_stats)
-                if i == 0:
+                if i < args.warmup:
                     continue  # warm-up (allocations, weight upload, device caches, bitstream load)
                 for st in stats:
                     for s, us in st["stage_us"].items():

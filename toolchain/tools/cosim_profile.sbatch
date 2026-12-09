@@ -34,7 +34,7 @@ run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
   [ -f "$xo" ] || { echo "SKIP $1: no $xo"; return; }
   echo "=== $1 ($(date))"
   $PY tools/profile_pipeline.py --pipeline "$2" --param "$4" --devices "dense=emulated,df=tapa,bitstream=$xo" \
-      --plans "$plan" --sweep "$5" --repeat 1 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
+      --plans "$plan" --sweep "$5" --repeat 1 --warmup 0 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
 }
 for W in $WORKLOADS; do
   case $W in
@@ -48,7 +48,7 @@ for W in $WORKLOADS; do
     bm25_rag)       run bm25_rag bm25_rag bm25/bm25_pre_top.xo top_k=16,indexer=fpga num_docs=25000,50000,100000 ;;
     bm25_manual)    run bm25_manual bm25_rag bm25/bm25-manual.xo top_k=16,variant=manual,indexer=fpga num_docs=2000,4000,8000 ;;
     hmt)            run hmt hmt hmt/hmt.xo d_model=4096,d_key=128,segment_len=512,indexer=fpga num_memories=64,128,256 ;;
-    engram)         run engram engram deepseek_engram/engram.xo variant=deepseek,indexer=fpga tokens=4,8,16 ;;
+    engram)         run engram engram deepseek_engram/engram.xo variant=deepseek,indexer=fpga tokens=4,8 ;;
     moe)            run moe moe moe/moe.xo resident=4,route_to_resident=1,indexer=fpga tokens=1,2 "map:prepare_mem=host,compute_rel+retrieval+apply_mem=df" ;;
     *) echo "unknown workload $W" ;;
   esac
