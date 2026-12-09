@@ -5,6 +5,7 @@
 # Sizes up to what xsim runs in minutes per call; the explorer extrapolates along the size axis.
 # Output: python/heterollm/profiles/measured/<workload>.u55c_cosim.json. Submit from the repo root:
 #   sbatch --export=ALL,WORKLOADS="dsa seer_topk" toolchain/tools/cosim_profile.sbatch
+# Engram holds its 1.3 GB tables three times during simulation: give it --mem=64G.
 #SBATCH -J hl-cosim
 #SBATCH -p batch
 #SBATCH -c 8
