@@ -60,6 +60,11 @@ constexpr int TOK_PAR = 4;
 using vec32acc_t = tapa::vec_t<ap_int<42>, 16 * TOK_PAR>;
 // Weight vectors per channel and HBM port: even vectors on port a, odd on port b.
 constexpr int KV_WEIGHT_VECS_PER_PORT = KV_WEIGHT_VECS_PER_CHANNEL / 2;
+// Table port h holds the table of head h (rows from 0) and of head h + 8 (rows from
+// EMBED_HI_ROW_BASE, past the largest 2-gram modulus): 8 table ports, 29 ports in all
+// (the U55C HBM subsystem takes at most 32).
+constexpr int EMBED_HI_ROW_BASE = 646656;
+static_assert(EMBED_HI_ROW_BASE >= 646523, "hi tables must start past every lo table");
 
 // ============================================================================
 // Read compressed token IDs from external memory
@@ -155,38 +160,46 @@ void dispatch_hash_ids(
         vec16i_t ngram_ids = ngram_id_fifo.read();
         for (int h = 0; h < KV_WEIGHT_CHANNELS; h++) {
             #pragma HLS unroll
-            lo_head_id_fifos[h].write(ngram_ids[h]);               // head h
-            hi_head_id_fifos[h].write(ngram_ids[h + KV_WEIGHT_CHANNELS]); // head h+8
+            lo_head_id_fifos[h].write(ngram_ids[h]);                                          // head h
+            hi_head_id_fifos[h].write(ngram_ids[h + KV_WEIGHT_CHANNELS] + EMBED_HI_ROW_BASE); // head h+8
         }
     }
 }
 
 // ============================================================================
-// Read embedding for a single head from HBM
-// Each embedding is EMBED_DIM=64 floats = 4 x vec_t<float,16>
+// Embedding rows of heads h and h + 8 from table port h: per token 4 lines of the
+// lo row, then 4 of the hi row. Requests run ahead across tokens (one flat
+// request/response loop), so the gather is pipelined rather than one HBM round
+// trip per token.
 // ============================================================================
 void read_head_embed(
     const int L,
-    tapa::istream<int>& head_id_fifo,
+    tapa::istream<int>& lo_id_fifo,
+    tapa::istream<int>& hi_id_fifo,
     tapa::async_mmap<vec16s_t>& embed_mem,
-    tapa::ostream<vec16s_t>& embed_fifo
+    tapa::ostream<vec16s_t>& lo_embed_fifo,
+    tapa::ostream<vec16s_t>& hi_embed_fifo
 ) {
-    for (int t = 0; t < L; t++) {
-        int ngram_id = head_id_fifo.read();
-        int base_addr = ngram_id * EMBED_DIM_DIV_16;
-
-        for (int i_req = 0, i_resp = 0; i_resp < EMBED_DIM_DIV_16;) {
-            #pragma HLS pipeline II=1
-            if ((i_req < EMBED_DIM_DIV_16) & !embed_mem.read_addr.full()) {
-                embed_mem.read_addr.try_write(base_addr + i_req);
+    const int total = L * 2 * EMBED_DIM_DIV_16;
+    int row = 0;
+    for (int i_req = 0, i_resp = 0; i_resp < total;) {
+        #pragma HLS pipeline II=1
+        if ((i_req < total) & !embed_mem.read_addr.full()) {
+            const int j = i_req & (2 * EMBED_DIM_DIV_16 - 1);
+            bool have = true;
+            if (j == 0) have = lo_id_fifo.try_read(row);
+            else if (j == EMBED_DIM_DIV_16) have = hi_id_fifo.try_read(row);
+            if (have) {
+                embed_mem.read_addr.try_write(row * EMBED_DIM_DIV_16 + (j & (EMBED_DIM_DIV_16 - 1)));
                 ++i_req;
             }
-            if (!embed_mem.read_data.empty()) {
-                vec16s_t tmp;
-                embed_mem.read_data.try_read(tmp);
-                embed_fifo.write(tmp);
-                ++i_resp;
-            }
+        }
+        if (!embed_mem.read_data.empty()) {
+            vec16s_t tmp;
+            embed_mem.read_data.try_read(tmp);
+            if ((i_resp & (2 * EMBED_DIM_DIV_16 - 1)) < EMBED_DIM_DIV_16) lo_embed_fifo.write(tmp);
+            else hi_embed_fifo.write(tmp);
+            ++i_resp;
         }
     }
 }
@@ -516,8 +529,7 @@ void engram_fpga_top(
     const ap_int<64> mult_1,
     const ap_int<64> mult_2,
     tapa::mmap<int> token_id_mem,
-    tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> embed_mem_lo,
-    tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> embed_mem_hi,
+    tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> embed_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> kv_weight_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> kv_weight_mem_b,
     tapa::mmaps<tapa::vec_t<float, 16>, TOK_PAR> output_mem
@@ -566,15 +578,10 @@ void engram_fpga_top(
             dispatch_hash_ids, L, ngram_id_fifo,
             lo_head_id_fifos, hi_head_id_fifos
         )
-        // Stage 4a: 8 lo embedding lookups (heads 0..7)
+        // Stage 4: 8 embedding gathers, heads h and h + 8 from table port h
         .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
             read_head_embed, L,
-            lo_head_id_fifos, embed_mem_lo, head_embed_lo
-        )
-        // Stage 4b: 8 hi embedding lookups (heads 8..15)
-        .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
-            read_head_embed, L,
-            hi_head_id_fifos, embed_mem_hi, head_embed_hi
+            lo_head_id_fifos, hi_head_id_fifos, embed_mem, head_embed_lo, head_embed_hi
         )
         // Stage 5: 8 KV weight channel reads (streamed once; cached in URAM by kv_projection)
         .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
