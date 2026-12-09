@@ -269,6 +269,13 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   reach every HBM bank. Larger memory-side data is host-staged and packed once
   per version into resident kernel buffers. `HETEROLLM_P2P=0` disables P2P.
   `tests/hw/test_p2p_hw.cpp` checks both directions and measures bandwidth.
+- **Per-call data movement.** A stage declares the input fields it reads
+  (`declare_input_fields<T>(mask)`); the runtime copies only those fields to
+  the stage's device and the explorer charges only their bytes (HMT sends the
+  projected query to the FPGA, not the segment's embeddings). Released
+  replicas up to 16 MB stay allocated as per-location spares, so data that
+  moves between the GPU and the FPGA on every call is not reallocated (on the
+  board, an XRT p2p buffer registered with the GPU) each time.
 - **Selecting devices from Python:**
   `hl.load("dsa", indexer="fpga", devices={"dense": "hip", "df": "tapa", "bitstream": "indexer.xclbin"})`,
   or `hl.init_devices(...)`. Native kernels only run when their real handler
@@ -319,10 +326,12 @@ are profiled on the board.
 ## Remaining milestones
 
 - **On-board runs.** All U55Cs were allocated while this was built, so the
-  DF kernels are validated in TAPA software simulation, plus RTL cosim for
-  the precomputed BM25 kernel (`tools/onboard_profile.sbatch` is queued). Next: on-board runs with the
-  bitstreams, FPGA profiles, and regenerated strategy databases.
-- **GPU↔FPGA P2P.** DF transfers go through host memory. The paper's P2P
-  setup needs `backend/p2p_handler` / `p2p_comm` wired into the HostCommHandler.
+  DF kernels are validated in TAPA software simulation and RTL cosim, and
+  their latencies are estimated by `tools/cosim_profile.sbatch`.
+  `tools/onboard_profile.sbatch` (queued for an MI210 + U55C node) checks P2P
+  first, then every kernel on the board, then end-to-end GPU-only vs GPU-FPGA
+  profiles with measured power; its profiles replace the estimates in the report.
+- **MemAgent.** Its GPU-FPGA mapping needs an LLM decoder on the FPGA, which
+  the kernel library does not have yet.
 - **Multi-device DF.** The 2-FPGA MoE deployment runs its two halves one
   after the other on one board.
