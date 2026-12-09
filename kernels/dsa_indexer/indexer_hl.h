@@ -34,6 +34,10 @@ using dsa_line = tapa::vec_t<ap_int<16>, DSA_LANES>;
 using dsa_wline = tapa::vec_t<float, 16>;
 using dsa_ids = tapa::vec_t<int, 16>;
 using dsa_dots = tapa::vec_t<ap_int<40>, DSA_HEADS>;
+constexpr int DSA_HG = 4;                             // head groups per key channel
+constexpr int DSA_GH = DSA_HEADS / DSA_HG;           // 16 heads per group
+using dsa_gdots = tapa::vec_t<ap_int<40>, DSA_GH>;
+static_assert(DSA_GH == 16, "one weight line per head group");
 
 // Order-preserving unsigned key of a float (larger float -> larger key).
 inline ap_uint<32> dsa_key(float s) {
@@ -103,16 +107,56 @@ void dsa_read_keys(const int L_pad, tapa::async_mmap<dsa_line>& key_mem, tapa::o
     dsa_read<dsa_line>(L_pad / DSA_KCH * DSA_KEY_LINES, key_mem, out);
 }
 
-// One PE per key channel: exact int dot products of its keys with all 64 heads.
-void dsa_pe(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_line>& key_in,
-            tapa::ostream<dsa_dots>& dots_out) {
-    // 1024 banks of 8 x 16 bits: LUTRAM (as block RAM they took 4096 RAMB18 for the 4 PEs,
-    // more than the U55C dynamic region has).
-    ap_int<16> q[DSA_HEADS][DSA_DIM];
+// ---- one key channel: its keys (tokens 4 i + c) against all heads, in 4 head
+// groups of 16 (one PE of 1024 MACs with a 64-way key fanout and 64 adder trees
+// in one place did not route). The head sum runs through the groups as a float
+// chain in head order: the functional definition's order, 32 bits between groups.
+
+// The channel's query lines (head-major, DSA_KEY_LINES per head) and head-weight
+// lines (16 heads each) to the head groups.
+void dsa_qw_fan(tapa::istream<dsa_line>& q_in, tapa::istream<dsa_wline>& w_in,
+                tapa::ostreams<dsa_line, DSA_HG>& q_out, tapa::ostreams<dsa_wline, DSA_HG>& w_out) {
+    for (int i = 0; i < DSA_HEADS * DSA_KEY_LINES; ++i) {
+#pragma HLS pipeline II=1
+        const dsa_line l = q_in.read();
+        const int g = i / (DSA_GH * DSA_KEY_LINES);
+        for (int k = 0; k < DSA_HG; ++k) {
+#pragma HLS unroll
+            if (k == g) q_out[k].write(l);
+        }
+    }
+    for (int g = 0; g < DSA_HG; ++g) {
+#pragma HLS pipeline II=1
+        const dsa_wline l = w_in.read();
+        for (int k = 0; k < DSA_HG; ++k) {
+#pragma HLS unroll
+            if (k == g) w_out[k].write(l);
+        }
+    }
+}
+
+// Each head group gets its own copy of the key lines.
+void dsa_key_fan(const int L_pad, tapa::istream<dsa_line>& in, tapa::ostreams<dsa_line, DSA_HG>& out) {
+    const int n = L_pad / DSA_KCH * DSA_KEY_LINES;
+    for (int i = 0; i < n; ++i) {
+#pragma HLS pipeline II=1
+        const dsa_line l = in.read();
+        for (int g = 0; g < DSA_HG; ++g) {
+#pragma HLS unroll
+            out[g].write(l);
+        }
+    }
+}
+
+// One per head group: exact int dot products of its 16 heads with each key,
+// 256 MACs per cycle, DSA_STEPS cycles per key.
+void dsa_mac(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_line>& key_in,
+             tapa::ostream<dsa_gdots>& dots_out) {
+    ap_int<16> q[DSA_GH][DSA_DIM];  // 256 banks of 8 x 16 bits
 #pragma HLS array_partition variable=q complete dim=1
 #pragma HLS array_partition variable=q cyclic factor=16 dim=2
 #pragma HLS bind_storage variable=q type=ram_1p impl=lutram
-    for (int i = 0; i < DSA_HEADS * DSA_KEY_LINES; ++i) {
+    for (int i = 0; i < DSA_GH * DSA_KEY_LINES; ++i) {
 #pragma HLS pipeline II=1
         const dsa_line line = q_in.read();
         for (int j = 0; j < DSA_LANES; ++j) {
@@ -121,14 +165,14 @@ void dsa_pe(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_li
         }
     }
     const int n_keys = L_pad / DSA_KCH;
-    dsa_dots acc;
+    dsa_gdots acc;
     dsa_line line;
     for (int i = 0; i < n_keys * DSA_STEPS; ++i) {
 #pragma HLS pipeline II=1
         const int step = i % DSA_STEPS;
         if (step % 2 == 0) line = key_in.read();
         const int d0 = step * DSA_HALF;
-        for (int h = 0; h < DSA_HEADS; ++h) {
+        for (int h = 0; h < DSA_GH; ++h) {
 #pragma HLS unroll
             ap_int<36> part = 0;
             for (int j = 0; j < DSA_HALF; ++j) {
@@ -141,35 +185,59 @@ void dsa_pe(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_li
     }
 }
 
-// One per PE, next to it: the weighted head sum of each of its keys in head
-// order (the functional definition's float order), one key every DSA_STEPS
-// cycles, so the floating-point units are shared over those cycles. Only a
-// float per key leaves the PE (64 x 40-bit dot vectors from all 4 PEs into one
-// task did not route).
-void dsa_head_sum(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istream<dsa_dots>& dots_in,
-                  tapa::ostream<float>& score_out) {
-    float w[DSA_HEADS];
+// One per head group, chained: total = total_in + w[h] * relu(dot[h]) for the
+// group's 16 heads in order; one key every DSA_STEPS cycles (shared float units).
+void dsa_gsum(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istream<dsa_gdots>& dots_in,
+              tapa::istream<float>& sum_in, tapa::ostream<float>& sum_out) {
+    float w[DSA_GH];
 #pragma HLS array_partition variable=w complete
-    for (int i = 0; i < DSA_HEADS / 16; ++i) {
-#pragma HLS pipeline II=1
-        const dsa_wline line = w_in.read();
-        for (int j = 0; j < 16; ++j) {
+    const dsa_wline wl = w_in.read();
+    for (int h = 0; h < DSA_GH; ++h) {
 #pragma HLS unroll
-            w[i * 16 + j] = line[j];
-        }
+        w[h] = wl[h];
     }
     const int n_keys = L_pad / DSA_KCH;
     for (int n = 0; n < n_keys; ++n) {
 #pragma HLS pipeline II=8
-        const dsa_dots d = dots_in.read();
-        float total = 0.0f;
-        for (int h = 0; h < DSA_HEADS; ++h) {
+        const dsa_gdots d = dots_in.read();
+        float total = sum_in.read();
+        for (int h = 0; h < DSA_GH; ++h) {
 #pragma HLS unroll
             const ap_int<40> v = d[h] > 0 ? d[h] : ap_int<40>(0);
             total = total + w[h] * float(v.to_int64());
         }
-        score_out.write(total);
+        sum_out.write(total);
     }
+}
+
+void dsa_seed(const int L_pad, tapa::ostream<float>& out) {
+    for (int n = 0; n < L_pad / DSA_KCH; ++n) {
+#pragma HLS pipeline II=1
+        out.write(0.0f);
+    }
+}
+
+void dsa_forward(const int L_pad, tapa::istream<float>& in, tapa::ostream<float>& out) {
+    for (int n = 0; n < L_pad / DSA_KCH; ++n) {
+#pragma HLS pipeline II=1
+        out.write(in.read());
+    }
+}
+
+void dsa_channel(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_wline>& w_in,
+                 tapa::istream<dsa_line>& key_in, tapa::ostream<float>& score_out) {
+    tapa::streams<dsa_line, DSA_HG> q_g("q_g");
+    tapa::streams<dsa_wline, DSA_HG> w_g("w_g");
+    tapa::streams<dsa_line, DSA_HG, 8> key_g("key_g");
+    tapa::streams<dsa_gdots, DSA_HG, 2> dots_g("dots_g");
+    tapa::streams<float, DSA_HG + 1, 32> chain("chain");
+    tapa::task()
+        .invoke<tapa::join>(dsa_qw_fan, q_in, w_in, q_g, w_g)
+        .invoke<tapa::join>(dsa_key_fan, L_pad, key_in, key_g)
+        .invoke<tapa::join, DSA_HG>(dsa_mac, L_pad, q_g, key_g, dots_g)
+        .invoke<tapa::join>(dsa_seed, L_pad, chain)
+        .invoke<tapa::join, DSA_HG>(dsa_gsum, L_pad, w_g, dots_g, chain, chain)
+        .invoke<tapa::join>(dsa_forward, L_pad, chain, score_out);
 }
 
 // Scores in token order: token 4 i + c comes from PE c.
@@ -326,7 +394,6 @@ void dsa_indexer_top(const int L, const int L_pad, tapa::mmap<dsa_line> q_mem, t
     tapa::streams<dsa_line, DSA_KCH> q_fifo("q_fifo");
     tapa::streams<dsa_wline, DSA_KCH> w_fifo("w_fifo");
     tapa::streams<dsa_line, DSA_KCH, 16> key_fifo("key_fifo");
-    tapa::streams<dsa_dots, DSA_KCH, 2> dots_fifo("dots_fifo");
     tapa::streams<float, DSA_KCH, 16> part_fifo("part_fifo");
     tapa::stream<float, 64> score_fifo("score_fifo");
     tapa::stream<dsa_ids> ids_fifo("ids_fifo");
@@ -334,8 +401,7 @@ void dsa_indexer_top(const int L, const int L_pad, tapa::mmap<dsa_line> q_mem, t
         .invoke<tapa::join>(dsa_read_q, q_mem, q_fifo)
         .invoke<tapa::join>(dsa_read_w, w_mem, w_fifo)
         .invoke<tapa::join, DSA_KCH>(dsa_read_keys, L_pad, key_mem, key_fifo)
-        .invoke<tapa::join, DSA_KCH>(dsa_pe, L_pad, q_fifo, key_fifo, dots_fifo)
-        .invoke<tapa::join, DSA_KCH>(dsa_head_sum, L_pad, w_fifo, dots_fifo, part_fifo)
+        .invoke<tapa::join, DSA_KCH>(dsa_channel, L_pad, q_fifo, w_fifo, key_fifo, part_fifo)
         .invoke<tapa::join>(dsa_score, L_pad, part_fifo, score_fifo)
         .invoke<tapa::join>(dsa_topk, L, L_pad, score_fifo, ids_fifo)
         .invoke<tapa::join>(dsa_write_ids, topk_id_mem, ids_fifo);
