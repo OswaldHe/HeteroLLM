@@ -84,6 +84,7 @@ def main():
                 stats = []
                 if i <= mem_repeat:
                     stats.append(m.read_memory())
+                    m.forward()  # settle: DF wrappers pack the new memory version outside the timed forward
                 m.forward()
                 stats.append(m.last_stats)
                 if i == 0:
