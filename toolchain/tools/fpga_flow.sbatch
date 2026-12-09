@@ -8,7 +8,7 @@
 # Only c01, c02 and c05 have /opt/xilinx/platforms (tapa looks up the platform there) and XRT.
 #SBATCH -J fpga-flow
 #SBATCH -p batch
-#SBATCH -c 16
+#SBATCH -c 8
 #SBATCH --mem=48G
 #SBATCH -t 2-00:00:00
 #SBATCH --exclude=c00,c03,c04

@@ -8,12 +8,14 @@
 // length normalization) is computed once in PrepareMem, so the kernel only
 // streams the entries, tests query membership and accumulates:
 //   score(d) = sum over entries (t, s) of d with t in the query: s
-// Layout (shared with the manual kernel in indexer_bm25.h): documents are
-// grouped in super-batches of 64; channel c, lane j of a super-batch holds
-// document 64*sb + 16*c + j; line i carries each document's i-th entry as
-// token[15:0] | fp16(partial)[31:16]; inst_mem[sb] = lines in super-batch sb.
+// Layout: documents are grouped in super-batches of BM25P_SB = 16 x
+// BM25P_CHANNELS; channel c, lane j of a super-batch holds document
+// BM25P_SB*sb + 16*c + j; line i carries each document's i-th entry as
+// token[15:0] | fp16(partial)[31:16]; inst_mem[sb] = lines in super-batch sb
+// (the host groups documents of similar length so little is padding).
 // Unlike the manual kernel there is no df table, hence no token-id/lane
-// restriction: every posting of every document is scored.
+// restriction: every posting of every document is scored. Each lane tests
+// query membership in its own 64-bit-wide copy of the 65536-bit query bitmap.
 
 #include <tapa.h>
 #include <ap_int.h>
@@ -23,6 +25,9 @@
 constexpr int BM25P_VOCAB_SIZE = 65536;
 constexpr int BM25P_VOCAB_DIV_512 = BM25P_VOCAB_SIZE / 512;
 constexpr int BM25P_TOP_K = 64;
+constexpr int BM25P_CHANNELS = 16;
+constexpr int BM25P_SB = 16 * BM25P_CHANNELS;  // documents per super-batch
+constexpr int BM25P_BITMAP_WORDS = BM25P_VOCAB_SIZE / 64;
 
 // fp16 -> fp32 (subnormals flushed to zero; partial scores are non-negative).
 inline float bm25p_half_to_float(ap_uint<16> h) {
@@ -66,9 +71,10 @@ void bm25p_read_query(tapa::async_mmap<ap_uint<512>>& query_bitmap_mem, tapa::os
 }
 
 void bm25p_read_inst(const int L, tapa::async_mmap<int>& inst_mem, tapa::ostream<int>& inst_fifo) {
-    for (int i_req = 0, i_resp = 0; i_resp < (L >> 6);) {
+    const int n_sb = L / BM25P_SB;
+    for (int i_req = 0, i_resp = 0; i_resp < n_sb;) {
 #pragma HLS pipeline II=1
-        if ((i_req < (L >> 6)) & !inst_mem.read_addr.full()) {
+        if ((i_req < n_sb) & !inst_mem.read_addr.full()) {
             inst_mem.read_addr.try_write(i_req);
             ++i_req;
         }
@@ -105,19 +111,25 @@ void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostrea
                 tapa::istream<int>& inst_in, tapa::ostream<int>& inst_next,
                 tapa::istream<tapa::vec_t<ap_uint<32>, 16>>& doc_fifo,
                 tapa::ostream<tapa::vec_t<float, 16>>& score_fifo) {
-    ap_uint<512> query_bitmap[16][BM25P_VOCAB_DIV_512];
+    ap_uint<64> query_bitmap[16][BM25P_BITMAP_WORDS];
 #pragma HLS array_partition variable=query_bitmap complete dim=1
+#pragma HLS bind_storage variable=query_bitmap type=ram_2p impl=bram
+    ap_uint<512> line512 = 0;
     load_query:
-    for (int i = 0; i < BM25P_VOCAB_DIV_512; i++) {
+    for (int i = 0; i < BM25P_BITMAP_WORDS; i++) {
 #pragma HLS pipeline II=1
-        auto bits = query_in.read();
-        query_out.write(bits);
+        if (i % 8 == 0) {
+            line512 = query_in.read();
+            query_out.write(line512);
+        }
+        const ap_uint<64> word = line512(64 * (i % 8) + 63, 64 * (i % 8));
         for (int j = 0; j < 16; j++) {
 #pragma HLS unroll
-            query_bitmap[j][i] = bits;
+            query_bitmap[j][i] = word;
         }
     }
-    for (int r = 0; r < (L >> 6); r++) {
+    const int n_sb = L / BM25P_SB;
+    for (int r = 0; r < n_sb; r++) {
         const int L_doc = inst_in.read();
         inst_next.write(L_doc);
         float acc[4][16];
@@ -138,9 +150,9 @@ void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostrea
 #pragma HLS unroll
                 ap_uint<32> entry = line[j];
                 ap_uint<16> token = entry(15, 0);
-                ap_uint<512> word = query_bitmap[j][token >> 9];
+                ap_uint<64> word = query_bitmap[j][token >> 6];
                 float partial = bm25p_half_to_float(entry(31, 16));
-                acc[i % 4][j] += word[ap_uint<9>(token(8, 0))] ? partial : 0.0f;
+                acc[i % 4][j] += word[ap_uint<6>(token(5, 0))] ? partial : 0.0f;
             }
         }
         tapa::vec_t<float, 16> scores;
@@ -152,9 +164,10 @@ void bm25p_core(const int L, tapa::istream<ap_uint<512>>& query_in, tapa::ostrea
     }
 }
 
-void bm25p_merge(tapa::istreams<tapa::vec_t<float, 16>, 4>& score_in, tapa::ostream<tapa::vec_t<float, 16>>& score_out) {
+void bm25p_merge(tapa::istreams<tapa::vec_t<float, 16>, BM25P_CHANNELS>& score_in,
+                 tapa::ostream<tapa::vec_t<float, 16>>& score_out) {
     for (;;) {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < BM25P_CHANNELS; i++) {
 #pragma HLS pipeline II=1
             score_out.write(score_in[i].read());
         }
@@ -394,20 +407,20 @@ void bm25p_write_id(
 
 
 void bm25_pre_top(const int L, const int L_doc_total, tapa::mmap<ap_uint<512>> query_bitmap_mem,
-                  tapa::mmap<int> inst_mem, tapa::mmaps<tapa::vec_t<ap_uint<32>, 16>, 4> doc_mem,
+                  tapa::mmap<int> inst_mem, tapa::mmaps<tapa::vec_t<ap_uint<32>, 16>, BM25P_CHANNELS> doc_mem,
                   tapa::mmap<tapa::vec_t<int, 16>> topk_id_mem) {
-    tapa::streams<ap_uint<512>, 5> query_fifo("query_fifo");
-    tapa::streams<int, 5> inst_fifo("inst_fifo");
-    tapa::streams<tapa::vec_t<ap_uint<32>, 16>, 4> doc_fifo("doc_fifo");
-    tapa::streams<tapa::vec_t<float, 16>, 4, 4> score_fifo("score_fifo");
+    tapa::streams<ap_uint<512>, BM25P_CHANNELS + 1> query_fifo("query_fifo");
+    tapa::streams<int, BM25P_CHANNELS + 1> inst_fifo("inst_fifo");
+    tapa::streams<tapa::vec_t<ap_uint<32>, 16>, BM25P_CHANNELS> doc_fifo("doc_fifo");
+    tapa::streams<tapa::vec_t<float, 16>, BM25P_CHANNELS, 4> score_fifo("score_fifo");
     tapa::stream<tapa::vec_t<float, 16>> score_merged("score_merged");
     tapa::stream<tapa::vec_t<int, 16>> topk_id_fifo("topk_id_fifo");
 
     tapa::task()
         .invoke<tapa::join>(bm25p_read_query, query_bitmap_mem, query_fifo)
         .invoke<tapa::join>(bm25p_read_inst, L, inst_mem, inst_fifo)
-        .invoke<tapa::join, 4>(bm25p_read_doc, L_doc_total, doc_mem, doc_fifo)
-        .invoke<tapa::join, 4>(bm25p_core, L, query_fifo, query_fifo, inst_fifo, inst_fifo, doc_fifo, score_fifo)
+        .invoke<tapa::join, BM25P_CHANNELS>(bm25p_read_doc, L_doc_total, doc_mem, doc_fifo)
+        .invoke<tapa::join, BM25P_CHANNELS>(bm25p_core, L, query_fifo, query_fifo, inst_fifo, inst_fifo, doc_fifo, score_fifo)
         .invoke<tapa::detach>(bm25p_drain_bitmap, query_fifo)
         .invoke<tapa::detach>(bm25p_drain_int, inst_fifo)
         .invoke<tapa::detach>(bm25p_merge, score_fifo, score_merged)

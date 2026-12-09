@@ -59,8 +59,13 @@ protected:
                 xrt_version_ = packed_version_;
             }
             fpga::XrtKernel::upload(q_bo_, qi, LB_DIM * 2);
-            auto run = xrt_->kernel()(static_cast<int>(P), static_cast<int>(pages_per_ch_), q_bo_, page_bo_[0], page_bo_[1],
-                                      page_bo_[2], page_bo_[3], page_bo_[4], page_bo_[5], page_bo_[6], page_bo_[7], ids_bo_);
+            xrt::run run(xrt_->kernel());
+            run.set_arg(0, static_cast<int>(P));
+            run.set_arg(1, static_cast<int>(pages_per_ch_));
+            run.set_arg(2, q_bo_);
+            for (int c = 0; c < LB_CHANNELS; ++c) run.set_arg(3 + c, page_bo_[c]);
+            run.set_arg(3 + LB_CHANNELS, ids_bo_);
+            run.start();
             run.wait();
             fpga::XrtKernel::download(ids_bo_, ids.data(), LB_TOP_K * 4);
         } else {
