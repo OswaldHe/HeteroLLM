@@ -13,12 +13,15 @@
 #ifndef HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 #define HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 
+#include <ap_int.h>
 #include <tapa.h>
 
 #include "heterollm/device.h"
@@ -44,6 +47,26 @@ inline double cosim_launch_us() {
     const char* v = std::getenv("HETEROLLM_COSIM_LAUNCH_US");
     return v ? std::atof(v) : 15.0;
 }
+
+/// Channel buffers of packed words viewed in place as kernel lines (the packed
+/// layout is the kernel's line layout), so simulation needs no per-call copy.
+template <typename Line, uint64_t C, typename Raw>
+tapa::read_only_mmaps<Line, C> line_views(Raw& raw) {
+    std::array<Line*, C> ptr{};
+    std::array<uint64_t, C> n{};
+    for (uint64_t c = 0; c < C; ++c) {
+        using Word = std::remove_reference_t<decltype(raw[c][0])>;
+        static_assert(sizeof(Line) % sizeof(Word) == 0, "kernel line must be whole words");
+        ptr[c] = reinterpret_cast<Line*>(raw[c].data());
+        n[c] = raw[c].size() * sizeof(Word) / sizeof(Line);
+    }
+    return tapa::read_only_mmaps<Line, C>(ptr, n);
+}
+
+// The in-place views rely on HLS integer vectors being packed native words.
+static_assert(sizeof(tapa::vec_t<ap_uint<32>, 16>) == 64, "packed 32-bit lines");
+static_assert(sizeof(tapa::vec_t<ap_int<16>, 16>) == 32, "packed 16-bit half lines");
+static_assert(sizeof(tapa::vec_t<ap_int<16>, 32>) == 64, "packed 16-bit lines");
 
 /// tapa::invoke that, for an RTL co-simulation (".xo"), reports the simulated
 /// kernel time plus the launch overhead to SimClock in place of the

@@ -63,16 +63,10 @@ protected:
 
 private:
     void run_tapa_(const std::string& bit, size_t b, size_t L, const float* w, int32_t* ids) {
-        std::vector<std::vector<Line>> ch(kChannels);
-        for (int c = 0; c < kChannels; ++c) {
-            ch[c].resize(packed_[b][c].size() / 16);
-            for (size_t i = 0; i < ch[c].size(); ++i)
-                for (int j = 0; j < 16; ++j) ch[c][i][j] = packed_[b][c][i * 16 + j];
-        }
         std::vector<tapa::vec_t<float, 16>> weights(1);
         for (int h = 0; h < NUM_INDEX_HEAD; ++h) weights[0][h] = w[h];
         std::vector<tapa::vec_t<int, 16>> topk(TOP_K / 16);
-        fpga::timed_invoke(indexer_top, bit, static_cast<int>(L), tapa::read_only_mmaps<Line, kChannels>(ch),
+        fpga::timed_invoke(indexer_top, bit, static_cast<int>(L), fpga::line_views<Line, kChannels>(packed_[b]),
                      tapa::read_only_mmap<tapa::vec_t<float, 16>>(weights),
                      tapa::write_only_mmap<tapa::vec_t<int, 16>>(topk));
         for (int i = 0; i < TOP_K; ++i) ids[i] = topk[i / 16][i % 16];

@@ -80,23 +80,17 @@ private:
         for (int w = 0; w < 65536 / 64; ++w)
             for (int b = 0; b < 64; ++b)
                 if ((bits[w] >> b) & 1u) bitmap[w / 8][(w % 8) * 64 + b] = 1;
-        std::vector<std::vector<Line>> doc(kChannels);
-        for (int c = 0; c < kChannels; ++c) {
-            doc[c].resize(raw_[c].size() / 16);
-            for (size_t i = 0; i < doc[c].size(); ++i)
-                for (int j = 0; j < 16; ++j) doc[c][i][j] = raw_[c][i * 16 + j];
-        }
         std::vector<tapa::vec_t<int, 16>> ids(kTopK / 16);
-        const int L = static_cast<int>(padded_), total = static_cast<int>(doc[0].size());
+        const int L = static_cast<int>(padded_), total = static_cast<int>(raw_[0].size() / 16);
         if (cfg_.manual()) {
             std::vector<tapa::vec_t<int, 16>> df(65536 / 16);
             for (int t = 0; t < 65536; ++t) df[t / 16][t % 16] = df_[t];
             fpga::timed_invoke(bm25_manual_kernel::indexer_top, bit, L, total, tapa::read_only_mmap<tapa::vec_t<int, 16>>(df),
                          tapa::read_only_mmap<ap_uint<512>>(bitmap), tapa::read_only_mmap<int>(inst_),
-                         tapa::read_only_mmaps<Line, kChannels>(doc), tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
+                         fpga::line_views<Line, kChannels>(raw_), tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
         } else {
             fpga::timed_invoke(bm25_pre_kernel::bm25_pre_top, bit, L, total, tapa::read_only_mmap<ap_uint<512>>(bitmap),
-                         tapa::read_only_mmap<int>(inst_), tapa::read_only_mmaps<Line, kChannels>(doc),
+                         tapa::read_only_mmap<int>(inst_), fpga::line_views<Line, kChannels>(raw_),
                          tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
         }
         for (int i = 0; i < kTopK; ++i) topk[i] = ids[i / 16][i % 16];

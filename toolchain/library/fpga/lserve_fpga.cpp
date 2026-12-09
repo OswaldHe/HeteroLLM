@@ -67,14 +67,9 @@ protected:
             std::vector<lb_line> qv(LB_CHUNKS);
             for (int c = 0; c < LB_CHUNKS; ++c)
                 for (int j = 0; j < LB_LANES; ++j) qv[c][j] = qi[c * LB_LANES + j];
-            std::vector<std::vector<lb_line>> pages(LB_CHANNELS);
-            for (int c = 0; c < LB_CHANNELS; ++c) {
-                pages[c].resize(raw_[c].size() / LB_LANES);
-                for (size_t i = 0; i < pages[c].size(); ++i)
-                    for (int j = 0; j < LB_LANES; ++j) pages[c][i][j] = raw_[c][i * LB_LANES + j];
-            }
+            static_assert(sizeof(lb_line) == LB_LANES * sizeof(int16_t), "lb_line must be packed int16");
             fpga::timed_invoke(lserve_bound_top, bit, static_cast<int>(P), static_cast<int>(pages_per_ch_),
-                         tapa::read_only_mmap<lb_line>(qv), tapa::read_only_mmaps<lb_line, LB_CHANNELS>(pages),
+                         tapa::read_only_mmap<lb_line>(qv), fpga::line_views<lb_line, LB_CHANNELS>(raw_),
                          tapa::write_only_mmap<int>(ids));
         }
         // Canonical order: exact bounds, score descending, page id ascending.
@@ -194,13 +189,7 @@ protected:
             fpga::XrtKernel::download(ids_bo_, ids.data(), lk::TOP_K * 4);
         } else {
             std::vector<tapa::vec_t<int, 16>> topk(lk::TOP_K / 16);
-            std::vector<std::vector<LongLine>> ch(kLongChannels);
-            for (int c = 0; c < kLongChannels; ++c) {
-                ch[c].resize(raw_[c].size() / 16);
-                for (size_t i = 0; i < ch[c].size(); ++i)
-                    for (int j = 0; j < 16; ++j) ch[c][i][j] = raw_[c][i * 16 + j];
-            }
-            fpga::timed_invoke(lk::indexer_top, bit, lpc_, long_logical(lpc_), 1, tapa::read_only_mmaps<LongLine, kLongChannels>(ch),
+            fpga::timed_invoke(lk::indexer_top, bit, lpc_, long_logical(lpc_), 1, fpga::line_views<LongLine, kLongChannels>(raw_),
                          tapa::write_only_mmap<tapa::vec_t<int, 16>>(topk));
             for (int i = 0; i < lk::TOP_K; ++i) ids[i] = topk[i / 16][i % 16];
         }
