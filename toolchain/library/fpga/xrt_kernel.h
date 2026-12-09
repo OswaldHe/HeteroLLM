@@ -112,14 +112,15 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     gflags::SetCommandLineOption("xosim_work_dir", dir.c_str());
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
-    const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     const double sim_ns = xosim_finish_ns(dir.string());
-    if (sim_ns >= 0) SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
-    else std::fprintf(stderr, "timed_invoke: no simulated finish time under %s; stage time is wall time\n", dir.c_str());
     if (!std::getenv("HETEROLLM_KEEP_XOSIM")) {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }
+    // Everything above (simulation, log parsing, cleanup) is replaced by the simulated time.
+    const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    if (sim_ns >= 0) SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
+    else std::fprintf(stderr, "timed_invoke: no simulated finish time under %s; stage time is wall time\n", dir.c_str());
     return ns;
 }
 
