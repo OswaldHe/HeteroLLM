@@ -22,6 +22,7 @@ namespace engram_kernel {
 #include "../recurrent.h"
 #include "heterollm/runtime/devices.h"
 #include "xrt_kernel.h"
+#include "xrt_p2p.h"
 
 namespace heterollm {
 namespace lib {
@@ -54,13 +55,13 @@ protected:
         if (weights_[0].empty()) split_weights();
         std::vector<int> tokens(Lp, 0);
         std::copy(w.data(here()), w.data(here()) + S, tokens.begin());
-        const size_t out_vecs = Lp / P * k::KV_PROJ_ROWS_DIV_16;
-        std::vector<FVec> out[P];
-        for (auto& o : out) o.assign(out_vecs, FVec{});
+        // The kernel writes the K/V projections row-major ([S, 5120]): straight into kv.
+        kv.resize({S, static_cast<size_t>(k::KV_PROJ_ROWS)});
+        const size_t out_vecs = S * k::KV_PROJ_ROWS_DIV_16;
         const int64_t* lay = l.data(here());
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
-            run_xrt(bit, tokens, lay, t, out);
+            run_xrt(bit, tokens, static_cast<int>(S), lay, t, kv);
         } else {
             if (cosim_version_ != t.version()) pack_tables(lay, t);
             std::array<Vec*, kCh> tp, wp, wq;
@@ -72,24 +73,13 @@ protected:
                 wq[h] = reinterpret_cast<Vec*>(weights_b_[h].data());
                 wn[h] = k::KV_WEIGHT_VECS_PER_PORT;
             }
-            std::array<FVec*, P> op;
-            std::array<uint64_t, P> on;
-            for (size_t i = 0; i < P; ++i) {
-                op[i] = out[i].data();
-                on[i] = out_vecs;
-            }
-            fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(hash_->pad_id()), hash_->mult(0),
-                         hash_->mult(1), hash_->mult(2), tapa::read_only_mmap<int>(tokens),
-                         tapa::read_only_mmaps<Vec, kCh>(tp, tn),
-                         tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::read_only_mmaps<Vec, kCh>(wq, wn),
-                         tapa::write_only_mmaps<FVec, P>(op, on));
+            static_assert(sizeof(FVec) == 16 * sizeof(float), "packed float lines");
+            fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(S),
+                               static_cast<int>(hash_->pad_id()), hash_->mult(0), hash_->mult(1), hash_->mult(2),
+                               tapa::read_only_mmap<int>(tokens), tapa::read_only_mmaps<Vec, kCh>(tp, tn),
+                               tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::read_only_mmaps<Vec, kCh>(wq, wn),
+                               tapa::write_only_mmap<FVec>(reinterpret_cast<FVec*>(kv.data(here())), out_vecs));
         }
-        kv.resize({S, static_cast<size_t>(k::KV_PROJ_ROWS)});
-        float* o = kv.data(here());
-        for (size_t s = 0; s < S; ++s)
-            for (int rb = 0; rb < k::KV_PROJ_ROWS_DIV_16; ++rb)
-                for (int j = 0; j < 16; ++j)
-                    o[s * k::KV_PROJ_ROWS + rb * 16 + j] = out[s % P][(s / P) * k::KV_PROJ_ROWS_DIV_16 + rb][j];
     }
 
 private:
@@ -135,11 +125,11 @@ private:
         }
     }
 
-    void run_xrt(const std::string& bit, const std::vector<int>& tokens, const int64_t* lay, const EngramTable16& t,
-                 std::vector<FVec> (&out)[k::TOK_PAR]) {
+    void run_xrt(const std::string& bit, const std::vector<int>& tokens, int n_out, const int64_t* lay,
+                 const EngramTable16& t, EngramKV& kv) {
         auto x = fpga::XrtKernel::get(bit, "engram_fpga_top");
         const int16_t* tab = t.data(here());
-        constexpr int a_tab = 6, a_w = a_tab + kCh;
+        constexpr int a_tok = 6, a_tab = a_tok + 1, a_w = a_tab + kCh, a_out = a_w + 2 * kCh;
         if (weight_bo_.empty()) {
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + h, weights_[h].size() * 2));
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + kCh + h, weights_b_[h].size() * 2));
@@ -159,36 +149,41 @@ private:
             }
             version_ = t.version();
         }
-        const size_t out_bytes = out[0].size() * sizeof(FVec);
-        constexpr int a_out = a_w + 2 * kCh;
-        if (run_tokens_ != tokens.size() || run_version_ != version_) {  // buffers and arguments per batch size
-            tok_ = x->mapped_buffer(5, tokens.size() * sizeof(int));
-            ob_.clear();
-            for (int i = 0; i < k::TOK_PAR; ++i) ob_.push_back(x->buffer(a_out + i, out_bytes));
+        const size_t out_bytes = static_cast<size_t>(n_out) * k::KV_PROJ_ROWS * sizeof(float);
+        if (run_tokens_ != tokens.size() || run_out_ != n_out || run_version_ != version_) {
+            tok_ = x->mapped_buffer(a_tok, tokens.size() * sizeof(int));
+            out_ = x->buffer(a_out, std::max<size_t>(out_bytes, 64));
             run_ = xrt::run(x->kernel());
             run_.set_arg(0, static_cast<int>(tokens.size()));
-            run_.set_arg(1, static_cast<int>(hash_->pad_id()));
-            for (int i = 0; i < 3; ++i) run_.set_arg(2 + i, hash_->mult(i));
-            run_.set_arg(5, tok_.bo);
+            run_.set_arg(1, n_out);
+            run_.set_arg(2, static_cast<int>(hash_->pad_id()));
+            for (int i = 0; i < 3; ++i) run_.set_arg(3 + i, hash_->mult(i));
+            run_.set_arg(a_tok, tok_.bo);
             for (int h = 0; h < kCh; ++h) run_.set_arg(a_tab + h, tables_[h]);
             for (int h = 0; h < 2 * kCh; ++h) run_.set_arg(a_w + h, weight_bo_[h]);
-            for (int i = 0; i < k::TOK_PAR; ++i) run_.set_arg(a_out + i, ob_[i]);
             run_tokens_ = tokens.size();
+            run_out_ = n_out;
             run_version_ = version_;
         }
         tok_.write(tokens.data(), tokens.size() * sizeof(int));
+        // The output port reaches every bank: kv's P2P DF buffer (which the GPU reads
+        // peer to peer) takes the projections in place; otherwise a resident buffer.
+        auto* p2p = fpga::as_p2p(kv.field(0).replicas[static_cast<size_t>(Location::DF)].get());
+        run_.set_arg(a_out, p2p ? p2p->bo() : out_);
         run_.start();
         run_.wait();
-        for (int i = 0; i < k::TOK_PAR; ++i) fpga::XrtKernel::download(ob_[i], out[i].data(), out_bytes);
+        if (!p2p) fpga::XrtKernel::download(out_, kv.data(here()), out_bytes);
     }
 
     std::shared_ptr<MultXorHash> hash_;
     std::shared_ptr<GatherProject> proj_;
     std::vector<int16_t> weights_[kCh], weights_b_[kCh], emb_[kCh];
-    std::vector<xrt::bo> tables_, weight_bo_, ob_;
+    std::vector<xrt::bo> tables_, weight_bo_;
+    xrt::bo out_;
     fpga::XrtKernel::Mapped tok_;
     xrt::run run_;
     size_t run_tokens_ = 0;
+    int run_out_ = -1;
     uint64_t version_ = ~0ull, run_version_ = ~0ull, cosim_version_ = ~0ull;
 };
 

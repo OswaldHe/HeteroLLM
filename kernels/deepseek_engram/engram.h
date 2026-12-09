@@ -457,31 +457,56 @@ void acc_to_float(
 }
 
 // ============================================================================
-// Write final KV projection output to memory (P2P accessible by GPU)
-// Each token produces KV_PROJ_ROWS_DIV_16 (320) vec_t<float,16>
-// Total output: L * KV_PROJ_ROWS_DIV_16 vectors
+// Write the K/V projections row-major ([n_out, 5120] floats, token t at line
+// t * 320): one port, the real tokens only, so the output buffer is the
+// stage's result as is (on the board a P2P buffer the GPU reads directly).
+// Tokens arrive TOK_PAR at a time, one line of each per row block.
 // ============================================================================
-void write_kv_output(
+void write_kv_rows(
     const int L,
-    tapa::istream<tapa::vec_t<float, 16>>& kv_output_fifo,
+    const int n_out,
+    tapa::istreams<tapa::vec_t<float, 16>, TOK_PAR>& kv_in,
     tapa::async_mmap<tapa::vec_t<float, 16>>& output_mem
 ) {
-    const int total_vecs = (L / TOK_PAR) * KV_PROJ_ROWS_DIV_16;
-    for (int i_req = 0, i_resp = 0; i_resp < total_vecs;) {
+    const int total = L * KV_PROJ_ROWS_DIV_16;
+    const int expected = n_out * KV_PROJ_ROWS_DIV_16;
+    int i = 0, tok = 0, rb = 0, base = 0, acked = 0;
+    while (i < total || acked < expected) {
         #pragma HLS pipeline II=1
-        if ((i_req < total_vecs) & !kv_output_fifo.empty() &
-            !output_mem.write_addr.full() & !output_mem.write_data.full()) {
-            tapa::vec_t<float, 16> tmp;
-            kv_output_fifo.try_read(tmp);
-            output_mem.write_addr.try_write(i_req);
-            output_mem.write_data.try_write(tmp);
-            ++i_req;
+        if (i < total) {
+            const bool wr = base + tok < n_out;
+            bool have = false;
+            for (int k = 0; k < TOK_PAR; k++) {
+                #pragma HLS unroll
+                if (k == tok) have = !kv_in[k].empty();
+            }
+            if (have & (!wr | (!output_mem.write_addr.full() & !output_mem.write_data.full()))) {
+                tapa::vec_t<float, 16> line;
+                for (int k = 0; k < TOK_PAR; k++) {
+                    #pragma HLS unroll
+                    if (k == tok) kv_in[k].try_read(line);
+                }
+                if (wr) {
+                    output_mem.write_addr.try_write((base + tok) * KV_PROJ_ROWS_DIV_16 + rb);
+                    output_mem.write_data.try_write(line);
+                }
+                ++i;
+                if (tok == TOK_PAR - 1) {
+                    tok = 0;
+                    if (rb == KV_PROJ_ROWS_DIV_16 - 1) {
+                        rb = 0;
+                        base += TOK_PAR;
+                    } else {
+                        ++rb;
+                    }
+                } else {
+                    ++tok;
+                }
+            }
         }
         bool success = false;
         auto resp = output_mem.write_resp.read(success);
-        if (success) {
-            i_resp += (unsigned)(resp) + 1;
-        }
+        if (success) acked += (unsigned)(resp) + 1;
     }
 }
 
@@ -505,10 +530,11 @@ void write_kv_output(
 //   embed_mem_hi[0..7]:    embedding tables for heads 8..15
 //   kv_weight_mem[0..7]:   KV weight slices [5120 x 128] per channel
 //   kv_weight_mem_b[0..7]: odd weight vectors (kv_weight_mem: even)
-//   output_mem[0..TOK_PAR-1]: (L/TOK_PAR) * KV_PROJ_ROWS_DIV_16 vec_t<float,16> each (token t -> t % TOK_PAR)
+//   output_mem: n_out * KV_PROJ_ROWS_DIV_16 vec_t<float,16>, row-major (token t at line t * 320)
 // ============================================================================
 void engram_fpga_top(
     const int L,
+    const int n_out,
     const int pad_id,
     const ap_int<64> mult_0,
     const ap_int<64> mult_1,
@@ -517,7 +543,7 @@ void engram_fpga_top(
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> embed_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> kv_weight_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> kv_weight_mem_b,
-    tapa::mmaps<tapa::vec_t<float, 16>, TOK_PAR> output_mem
+    tapa::mmap<tapa::vec_t<float, 16>> output_mem
 ) {
     // ── Hash pipeline streams ──
     tapa::stream<int>      token_id_fifo("token_id_fifo");
@@ -592,8 +618,8 @@ void engram_fpga_top(
             acc_to_float, L, kv_chain, kv_float_tok
         )
         // Stage 9: Write final KV output to HBM (TOK_PAR channels: token t -> t % TOK_PAR)
-        .invoke<tapa::join, TOK_PAR>(
-            write_kv_output, L, kv_float_tok, output_mem
+        .invoke<tapa::join>(
+            write_kv_rows, L, n_out, kv_float_tok, output_mem
         );
 }
 
