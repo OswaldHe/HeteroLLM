@@ -91,11 +91,11 @@ private:
         if (cfg_.manual()) {
             std::vector<tapa::vec_t<int, 16>> df(65536 / 16);
             for (int t = 0; t < 65536; ++t) df[t / 16][t % 16] = df_[t];
-            tapa::invoke(bm25_manual_kernel::indexer_top, bit, L, total, tapa::read_only_mmap<tapa::vec_t<int, 16>>(df),
+            fpga::timed_invoke(bm25_manual_kernel::indexer_top, bit, L, total, tapa::read_only_mmap<tapa::vec_t<int, 16>>(df),
                          tapa::read_only_mmap<ap_uint<512>>(bitmap), tapa::read_only_mmap<int>(inst_),
                          tapa::read_only_mmaps<Line, kChannels>(doc), tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
         } else {
-            tapa::invoke(bm25_pre_kernel::bm25_pre_top, bit, L, total, tapa::read_only_mmap<ap_uint<512>>(bitmap),
+            fpga::timed_invoke(bm25_pre_kernel::bm25_pre_top, bit, L, total, tapa::read_only_mmap<ap_uint<512>>(bitmap),
                          tapa::read_only_mmap<int>(inst_), tapa::read_only_mmaps<Line, kChannels>(doc),
                          tapa::write_only_mmap<tapa::vec_t<int, 16>>(ids));
         }

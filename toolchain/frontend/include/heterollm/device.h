@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <new>
 #include <string>
@@ -112,6 +113,35 @@ public:
 /// Generic communication: memcpy between host-accessible buffers, the
 /// buffers' own host copies otherwise, a peer path (P2P) when both device
 /// buffers support it, and host staging as the last resort.
+/// Simulated device time inside a stage (e.g. RTL co-simulation of an FPGA
+/// kernel): the stage timer replaces the wall time spent simulating with the
+/// simulated device time, so profiles of a simulated device are estimates of
+/// the real one.
+class SimClock {
+public:
+    static void add(double wall_us, double device_us) {
+        auto& s = state();
+        s.wall_us += wall_us;
+        s.device_us += device_us;
+    }
+    /// (simulated wall us, device us) since the last take().
+    static std::pair<double, double> take() {
+        auto& s = state();
+        std::pair<double, double> r{s.wall_us, s.device_us};
+        s = {};
+        return r;
+    }
+
+private:
+    struct State {
+        double wall_us = 0.0, device_us = 0.0;
+    };
+    static State& state() {
+        static thread_local State s;
+        return s;
+    }
+};
+
 class HostCommHandler : public CommHandler {
 public:
     std::string name() const override { return "host"; }

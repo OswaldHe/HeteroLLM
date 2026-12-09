@@ -157,12 +157,15 @@ public:
         } guard{ps};
         if (ps) ps->begin_stage(name(), first_precision_());
         here_ = loc;
+        SimClock::take();
         auto t0 = std::chrono::steady_clock::now();
         if (impl_kind == KernelImpl::NATIVE && loc == Location::DENSE) run_dense_kernel(ins..., outs...);
         else if (impl_kind == KernelImpl::NATIVE && loc == Location::DF) run_df_kernel(ins..., outs...);
         else run_ref_kernel(ins..., outs...);
         UnifiedRuntime::get().handler(loc).synchronize();
         last_us_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        const auto sim = SimClock::take();  // simulated device time replaces the simulation's wall time
+        last_us_ = last_us_ - sim.first + sim.second;
         if (ps) {
             (record_traffic_(*ps, ins, true), ...);
             (record_traffic_(*ps, outs, false), ...);

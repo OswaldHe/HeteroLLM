@@ -72,7 +72,7 @@ private:
         std::vector<tapa::vec_t<float, 16>> weights(1);
         for (int h = 0; h < NUM_INDEX_HEAD; ++h) weights[0][h] = w[h];
         std::vector<tapa::vec_t<int, 16>> topk(TOP_K / 16);
-        tapa::invoke(indexer_top, bit, static_cast<int>(L), tapa::read_only_mmaps<Line, kChannels>(ch),
+        fpga::timed_invoke(indexer_top, bit, static_cast<int>(L), tapa::read_only_mmaps<Line, kChannels>(ch),
                      tapa::read_only_mmap<tapa::vec_t<float, 16>>(weights),
                      tapa::write_only_mmap<tapa::vec_t<int, 16>>(topk));
         for (int i = 0; i < TOP_K; ++i) ids[i] = topk[i / 16][i % 16];

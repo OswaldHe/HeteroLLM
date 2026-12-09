@@ -73,7 +73,7 @@ protected:
                     for (int j = 0; j < 16; ++j) lines[c][i][j] = raw_[c][i * 16 + j];
             }
             std::vector<tapa::vec_t<int, 16>> topk(k::TOP_K / 16);
-            tapa::invoke(k::indexer_top, bit, lpc_, 1, tapa::read_only_mmaps<Line, layout::kChannels>(lines),
+            fpga::timed_invoke(k::indexer_top, bit, lpc_, 1, tapa::read_only_mmaps<Line, layout::kChannels>(lines),
                          tapa::write_only_mmap<tapa::vec_t<int, 16>>(topk));
             for (int i = 0; i < k::TOP_K; ++i) ids[i] = topk[i / 16][i % 16];
         }

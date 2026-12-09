@@ -13,8 +13,15 @@
 #ifndef HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 #define HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 
+#include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <string>
+#include <utility>
+
+#include <tapa.h>
+
+#include "heterollm/device.h"
 
 #include <xrt/xrt_bo.h>
 #include <xrt/xrt_device.h>
@@ -27,6 +34,29 @@ namespace fpga {
 /// "" (csim) go through TAPA.
 inline bool is_xclbin(const std::string& path) {
     return path.size() > 7 && path.compare(path.size() - 7, 7, ".xclbin") == 0;
+}
+
+inline bool is_xo(const std::string& path) { return path.size() > 3 && path.compare(path.size() - 3, 3, ".xo") == 0; }
+
+/// Kernel launch overhead added to co-simulated kernel time (HETEROLLM_COSIM_LAUNCH_US,
+/// default the U55C profile's 15 us).
+inline double cosim_launch_us() {
+    const char* v = std::getenv("HETEROLLM_COSIM_LAUNCH_US");
+    return v ? std::atof(v) : 15.0;
+}
+
+/// tapa::invoke that, for an RTL co-simulation (".xo"), reports the simulated
+/// kernel time plus the launch overhead to SimClock in place of the
+/// simulation's wall time (see heterollm::SimClock).
+template <typename F, typename... Args>
+int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+    if (is_xo(bitstream)) {
+        const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        SimClock::add(wall, static_cast<double>(ns) * 1e-3 + cosim_launch_us());
+    }
+    return ns;
 }
 
 class XrtKernel {

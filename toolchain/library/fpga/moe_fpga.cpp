@@ -98,7 +98,7 @@ protected:
                         p[m][l] = w.mat[m];
                         n[m][l] = w.vecs[m];
                     }
-                tapa::invoke(k::moe_fpga_top, bit, static_cast<int>(N), base, xs, ws, wshift,
+                fpga::timed_invoke(k::moe_fpga_top, bit, static_cast<int>(N), base, xs, ws, wshift,
                              tapa::read_only_mmap<Vec>(xq, N * k::HIDDEN_VECS),
                              tapa::read_only_mmap<Vec>(gate, static_cast<uint64_t>(k::W_GATE_VECS)),
                              tapa::read_only_mmap<float>(bias_dq), tapa::read_only_mmaps<Vec, kLanes>(p[0], n[0]),

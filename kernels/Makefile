@@ -89,3 +89,28 @@ hls-u55c-bm25: indexer_bm25.h
 
 clean:
 	rm -f indexer_vanilla indexer_lut indexer_seer_threshold indexer_seer_token_budget indexer_lserve indexer_bm25 *.xo work.out
+# Kernel objects (.xo) of the manual-deployment kernels for RTL co-simulation
+# profiling of the DF wrappers (toolchain/tools/hls_xo.sbatch); one work
+# directory and output per kernel: make hls-xo-<name>.
+XO_SRC_dsa         := dsa_indexer/indexer_vanilla.h
+XO_TOP_dsa         := indexer_top
+XO_SRC_seer-topk   := seerattention/indexer_seer_token_budget.h
+XO_TOP_seer-topk   := indexer_top
+XO_SRC_lserve-long := lserve/indexer_lserve_long.h
+XO_TOP_lserve-long := indexer_top
+XO_SRC_bm25-manual := bm25/indexer_bm25.h
+XO_TOP_bm25-manual := indexer_top
+XO_SRC_engram      := deepseek_engram/engram.h
+XO_TOP_engram      := engram_fpga_top
+XO_SRC_moe         := moe/moe_kernel.cpp
+XO_TOP_moe         := moe_fpga_top
+XO_SRC_hmt         := hmt/hmt_recall.h
+XO_TOP_hmt         := hmt_recall_top
+hls-xo-%:
+	$(TOOL) --work-dir $(dir $(XO_SRC_$*))work.xo_$* compile --top $(XO_TOP_$*) --platform $(PLATFORM) \
+		--clock-period 3.33 -f $(XO_SRC_$*) -o $(dir $(XO_SRC_$*))$*.xo
+
+# HeteroLLM HMT recall kernel (hmt/hmt_recall.h): link of its .xo (make hls-xo-hmt).
+xclbin-u55c-hmt: hmt/hmt.xo hmt/hmt_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config hmt/hmt_link.cfg --temp_dir hmt/_x.hmt \
+		--log_dir hmt/_x.hmt/logs --report_dir hmt/_x.hmt/reports -o hmt/hmt.xclbin $<

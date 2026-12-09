@@ -5,13 +5,13 @@
 #   sbatch --export=ALL,KERNEL=bm25-pre      toolchain/tools/fpga_flow.sbatch
 #   sbatch --export=ALL,KERNEL=lserve-bound  toolchain/tools/fpga_flow.sbatch
 #   sbatch --export=ALL,KERNEL=seer-thr     toolchain/tools/fpga_flow.sbatch
-# c04 has neither /opt/xilinx/platforms (tapa looks up the platform there) nor XRT.
+# Only c01, c02 and c05 have /opt/xilinx/platforms (tapa looks up the platform there) and XRT.
 #SBATCH -J fpga-flow
 #SBATCH -p batch
 #SBATCH -c 16
 #SBATCH --mem=48G
 #SBATCH -t 2-00:00:00
-#SBATCH --exclude=c04
+#SBATCH --exclude=c00,c03,c04
 #SBATCH -o toolchain/build/fpga_flow/%x.%j.out
 set -eo pipefail
 ROOT=$(pwd)

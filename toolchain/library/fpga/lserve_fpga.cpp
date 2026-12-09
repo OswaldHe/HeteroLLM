@@ -73,7 +73,7 @@ protected:
                 for (size_t i = 0; i < pages[c].size(); ++i)
                     for (int j = 0; j < LB_LANES; ++j) pages[c][i][j] = raw_[c][i * LB_LANES + j];
             }
-            tapa::invoke(lserve_bound_top, bit, static_cast<int>(P), static_cast<int>(pages_per_ch_),
+            fpga::timed_invoke(lserve_bound_top, bit, static_cast<int>(P), static_cast<int>(pages_per_ch_),
                          tapa::read_only_mmap<lb_line>(qv), tapa::read_only_mmaps<lb_line, LB_CHANNELS>(pages),
                          tapa::write_only_mmap<int>(ids));
         }
@@ -200,7 +200,7 @@ protected:
                 for (size_t i = 0; i < ch[c].size(); ++i)
                     for (int j = 0; j < 16; ++j) ch[c][i][j] = raw_[c][i * 16 + j];
             }
-            tapa::invoke(lk::indexer_top, bit, lpc_, long_logical(lpc_), 1, tapa::read_only_mmaps<LongLine, kLongChannels>(ch),
+            fpga::timed_invoke(lk::indexer_top, bit, lpc_, long_logical(lpc_), 1, tapa::read_only_mmaps<LongLine, kLongChannels>(ch),
                          tapa::write_only_mmap<tapa::vec_t<int, 16>>(topk));
             for (int i = 0; i < lk::TOP_K; ++i) ids[i] = topk[i / 16][i % 16];
         }

@@ -70,7 +70,7 @@ protected:
                 for (size_t i = 0; i < lines[c].size(); ++i)
                     for (int j = 0; j < 16; ++j) lines[c][i][j] = raw_[c][i * 16 + j];
             }
-            tapa::invoke(k::indexer_top, bit, lpc_, 1, t_, tapa::read_only_mmaps<Line, layout::kChannels>(lines),
+            fpga::timed_invoke(k::indexer_top, bit, lpc_, 1, t_, tapa::read_only_mmaps<Line, layout::kChannels>(lines),
                          tapa::write_only_mmaps<ap_uint<128>, layout::kChannels>(bits));
         }
         std::vector<int32_t> sel;  // ascending: channels hold contiguous ranges

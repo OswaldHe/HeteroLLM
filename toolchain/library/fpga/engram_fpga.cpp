@@ -73,7 +73,7 @@ protected:
             }
             std::array<FVec*, 2> op = {out[0].data(), out[1].data()};
             std::array<uint64_t, 2> on = {out_vecs, out_vecs};
-            tapa::invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(hash_->pad_id()), hash_->mult(0),
+            fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(hash_->pad_id()), hash_->mult(0),
                          hash_->mult(1), hash_->mult(2), tapa::read_only_mmap<int>(tokens),
                          tapa::read_only_mmaps<Vec, kCh>(lo, lo_n), tapa::read_only_mmaps<Vec, kCh>(hi, hi_n),
                          tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::write_only_mmaps<FVec, 2>(op, on));
