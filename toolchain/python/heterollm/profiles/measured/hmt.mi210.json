@@ -1,0 +1,181 @@
+{
+ "pipeline": "hmt",
+ "system": "mi210+emulated",
+ "params": {
+  "d_model": 4096,
+  "d_key": 128,
+  "segment_len": 512
+ },
+ "measurements": [
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 1024
+   },
+   "seconds": 9.564549999999999e-05
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 8192
+   },
+   "seconds": 0.000340656
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 65536
+   },
+   "seconds": 0.0028227315
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 1024
+   },
+   "seconds": 3.12705e-05
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 8192
+   },
+   "seconds": 3.105e-05
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "num_memories": 65536
+   },
+   "seconds": 3.212e-05
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "num_memories": 1024
+   },
+   "seconds": 3.003e-05
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "num_memories": 8192
+   },
+   "seconds": 3.7384999999999995e-05
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "num_memories": 65536
+   },
+   "seconds": 0.000122636
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "num_memories": 1024
+   },
+   "seconds": 4.373999999999999e-05
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "num_memories": 8192
+   },
+   "seconds": 0.0001443005
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "num_memories": 65536
+   },
+   "seconds": 0.0010899075
+  }
+ ],
+ "energy": [
+  {
+   "env": {
+    "num_memories": 1024
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0004541790662095653,
+   "busy_s": {
+    "dense": 0.00010504049999999999
+   },
+   "power_w": {
+    "dense": 66.96052631578948
+   },
+   "idle_w": {
+    "dense": 44.0
+   },
+   "energy_j": {
+    "dense": 0.030412069315006292
+   }
+  },
+  {
+   "env": {
+    "num_memories": 8192
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0005697731541829657,
+   "busy_s": {
+    "dense": 0.00021273549999999998
+   },
+   "power_w": {
+    "dense": 93.18181818181819
+   },
+   "idle_w": {
+    "dense": 44.0
+   },
+   "energy_j": {
+    "dense": 0.05309249845795817
+   }
+  },
+  {
+   "env": {
+    "num_memories": 65536
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0016043055117611925,
+   "busy_s": {
+    "dense": 0.0012446635
+   },
+   "power_w": {
+    "dense": 132.49655172413793
+   },
+   "idle_w": {
+    "dense": 44.0
+   },
+   "energy_j": {
+    "dense": 0.21256494822038643
+   }
+  }
+ ]
+}

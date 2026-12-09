@@ -63,17 +63,11 @@ template <typename T> __device__ T block_reduce(T v, T* sh, bool is_max) {
 
 // ---- HMT ----
 
-// One block: scaled dot products with every memory key, then softmax.
-__global__ void cross_attention(const float* k, const float* q, float* out, int N, int Dk) {
+// One block: in-place softmax of the (already scaled) scores.
+__global__ void softmax_inplace(float* out, int N) {
     __shared__ float sh[16];
-    const float scale = 1.0f / sqrtf(static_cast<float>(Dk));
     float mx = -INFINITY;
-    for (int n = threadIdx.x; n < N; n += blockDim.x) {
-        float acc = 0.0f;
-        for (int d = 0; d < Dk; ++d) acc += q[d] * k[static_cast<size_t>(n) * Dk + d];
-        out[n] = acc * scale;
-        mx = fmaxf(mx, out[n]);
-    }
+    for (int n = threadIdx.x; n < N; n += blockDim.x) mx = fmaxf(mx, out[n]);
     mx = block_reduce(mx, sh, true);
     float sum = 0.0f;
     for (int n = threadIdx.x; n < N; n += blockDim.x) {
@@ -84,14 +78,6 @@ __global__ void cross_attention(const float* k, const float* q, float* out, int 
     for (int n = threadIdx.x; n < N; n += blockDim.x) out[n] /= sum;
 }
 
-// One thread per dimension: r_d = sum_n p_n M_{n,d}.
-__global__ void soft_recall(const float* p, const float* m, float* r, int N, int D) {
-    const int d = blockIdx.x * blockDim.x + threadIdx.x;
-    if (d >= D) return;
-    float acc = 0.0f;
-    for (int n = 0; n < N; ++n) acc += p[n] * m[static_cast<size_t>(n) * D + d];
-    r[d] = acc;
-}
 
 // ---- Engram, variant=generic ----
 
@@ -151,24 +137,16 @@ __global__ void mult_xor_rows(const int64_t* lay, const int32_t* tok, int64_t* o
     }
 }
 
-__global__ void gather16(const int64_t* rows, const int16_t* tab, int16_t* x, int S, int H, int E) {
+__global__ void gather16(const int64_t* rows, const int16_t* tab, float* x, int S, int H, int E) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= S * H * E) return;
     const int s = i / (H * E), h = (i / E) % H, e = i % E;
     x[i] = tab[rows[static_cast<size_t>(s) * H + h] * E + e];
 }
 
-// One wavefront per (token, output row): exact int64 dot product.
-__global__ void project16(const int16_t* x, const int16_t* w, float* out, int S, int R, int C) {
-    const int idx = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave, lane = threadIdx.x % kWave;
-    if (idx >= S * R) return;
-    const int s = idx / R, o = idx % R;
-    const int16_t* xs = x + static_cast<size_t>(s) * C;
-    const int16_t* wo = w + static_cast<size_t>(o) * C;
-    long long acc = 0;
-    for (int c = lane; c < C; c += kWave) acc += static_cast<int>(xs[c]) * static_cast<int>(wo[c]);
-    for (int off = kWave / 2; off > 0; off >>= 1) acc += __shfl_down(acc, off, kWave);
-    if (lane == 0) out[idx] = static_cast<float>(acc);
+__global__ void int16_to_float(const int16_t* in, float* out, size_t n) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = static_cast<float>(in[i]);
 }
 
 __device__ float rms_inv_block(const float* x, int D, float* sh) {
@@ -253,16 +231,25 @@ void KeyProjection::run_dense_kernel(const MemoryBank& m, MemoryKeys& k) {
 void CrossAttention::run_dense_kernel(const MemoryKeys& k, const SegmentQuery& q, MemoryAttention& s) {
     const size_t N = k.dim(0), Dk = k.dim(1);
     s.resize({N});
-    cross_attention<<<1, 1024>>>(k.data(here()), q.data(here()), s.data(here()), static_cast<int>(N), static_cast<int>(Dk));
-    check(hipGetLastError(), "cross_attention");
+    // s = K q / sqrt(dk): row-major K [N, dk] is column-major [dk, N], so s = (K_col)^T q.
+    const float scale = 1.0f / std::sqrt(static_cast<float>(Dk)), zero = 0.0f;
+    if (rocblas_sgemv(blas(), rocblas_operation_transpose, static_cast<rocblas_int>(Dk), static_cast<rocblas_int>(N), &scale,
+                      k.data(here()), static_cast<rocblas_int>(Dk), q.data(here()), 1, &zero, s.data(here()), 1) !=
+        rocblas_status_success)
+        throw Error("rocblas_sgemv(hmt scores) failed");
+    softmax_inplace<<<1, 1024>>>(s.data(here()), static_cast<int>(N));
+    check(hipGetLastError(), "softmax_inplace");
 }
 
 void SoftRecall::run_dense_kernel(const MemoryAttention& s, const MemoryBank& m, RecalledMemory& r) {
     const size_t N = m.dim(0), D = m.dim(1);
     r.resize({D});
-    soft_recall<<<blocks(D, 256), 256>>>(s.data(here()), m.data(here()), r.data(here()), static_cast<int>(N),
-                                         static_cast<int>(D));
-    check(hipGetLastError(), "soft_recall");
+    // r = M^T p: row-major M [N, D] is column-major [D, N], so r = M_col p.
+    const float one = 1.0f, zero = 0.0f;
+    if (rocblas_sgemv(blas(), rocblas_operation_none, static_cast<rocblas_int>(D), static_cast<rocblas_int>(N), &one,
+                      m.data(here()), static_cast<rocblas_int>(D), s.data(here()), 1, &zero, r.data(here()), 1) !=
+        rocblas_status_success)
+        throw Error("rocblas_sgemv(hmt recall) failed");
 }
 
 void PrependMemory::run_dense_kernel(const RecalledMemory& r, const SegmentQuery& q, AugmentedSegment& out) {
@@ -316,18 +303,28 @@ void MultXorHash::run_dense_kernel(const TableLayout& l, const TokenWindow& w, N
 void GatherProject::run_dense_kernel(const NgramRows& rows, const EngramTable16& t, EngramKV& kv) {
     const size_t S = rows.dim(0), H = rows.dim(1), E = t.dim(1), C = H * E;
     if (w_.size() != rows_ * C) throw TypeError("engram: projection weights do not match heads x embed_dim");
-    if (!w_dev_) {
-        w_dev_ = UnifiedRuntime::get().handler(Location::DENSE).allocate(w_.size() * sizeof(int16_t));
-        w_dev_->write_from_host(w_.data(), w_.size() * sizeof(int16_t));
+    if (!w_dev_) {  // fp32 copy of the int16 projection (exact values)
+        auto& dev = UnifiedRuntime::get().handler(Location::DENSE);
+        auto w16 = dev.allocate(w_.size() * sizeof(int16_t));
+        w16->write_from_host(w_.data(), w_.size() * sizeof(int16_t));
+        w_dev_ = dev.allocate(w_.size() * sizeof(float));
+        int16_to_float<<<blocks(w_.size(), 256), 256>>>(static_cast<const int16_t*>(w16->data()),
+                                                         static_cast<float*>(w_dev_->data()), w_.size());
+        check(hipDeviceSynchronize(), "engram weights");
     }
     kv.resize({S, rows_});
-    auto* x = static_cast<int16_t*>(scratch(0, S * C * sizeof(int16_t)));
+    auto* x = static_cast<float*>(scratch(0, S * C * sizeof(float)));
     gather16<<<blocks(S * C, 256), 256>>>(rows.data(here()), t.data(here()), x, static_cast<int>(S), static_cast<int>(H),
                                           static_cast<int>(E));
     check(hipGetLastError(), "gather16");
-    project16<<<blocks(S * rows_, 4), 4 * kWave>>>(x, static_cast<const int16_t*>(w_dev_->data()), kv.data(here()),
-                                                   static_cast<int>(S), static_cast<int>(rows_), static_cast<int>(C));
-    check(hipGetLastError(), "project16");
+    // kv [S, R] = x [S, C] W^T, W row-major [R, C]: column-major kv^T = (W_col)^T x_col.
+    const float one = 1.0f, zero = 0.0f;
+    if (rocblas_sgemm(blas(), rocblas_operation_transpose, rocblas_operation_none, static_cast<rocblas_int>(rows_),
+                      static_cast<rocblas_int>(S), static_cast<rocblas_int>(C), &one,
+                      static_cast<const float*>(w_dev_->data()), static_cast<rocblas_int>(C), x,
+                      static_cast<rocblas_int>(C), &zero, kv.data(here()), static_cast<rocblas_int>(rows_)) !=
+        rocblas_status_success)
+        throw Error("rocblas_sgemm(engram projection) failed");
 }
 
 void GateConv::run_dense_kernel(const EngramKV& kv, const TokenWindow& w, GatedHidden& out) {

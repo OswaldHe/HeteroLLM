@@ -260,6 +260,7 @@ public:
 protected:
     void run_ref_kernel(const NgramRows& rows, const EngramTable16& t, EngramKV& kv) override;
 #ifdef HETEROLLM_WITH_HIP
+    /// fp32 rocBLAS GEMM on int16 values: exact while |partial sums| < 2^24 (float rounding beyond).
     void run_dense_kernel(const NgramRows& rows, const EngramTable16& t, EngramKV& kv) override;
 #endif
 

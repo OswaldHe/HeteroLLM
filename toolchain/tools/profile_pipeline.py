@@ -101,6 +101,7 @@ def main():
                     busy[m.plan["stages"][s]] = busy.get(m.plan["stages"][s], 0.0) + med.get(s, fwd[s]) * 1e-6
                 n, elapsed, avg = meter.measure(m.forward, args.energy)
                 t = elapsed / n
+                db.power[:] = [r for r in db.power if (r["env"], r["stages"]) != (m.env(), dict(m.plan["stages"]))]
                 db.power.append({"env": m.env(), "stages": dict(m.plan["stages"]), "forward_s": t, "busy_s": busy,
                                  "power_w": avg, "idle_w": idle, "energy_j": {l: w * t for l, w in avg.items()}})
                 print("  energy/call: " + ", ".join(f"{l}={w:.1f}W x {t * 1e3:.3f}ms = {w * t * 1e3:.3f}mJ"

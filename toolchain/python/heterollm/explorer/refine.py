@@ -75,7 +75,10 @@ class ProfileDB:
         return replace(system, devices=devices)
 
     def add(self, stage: str, loc: str, env: Mapping[str, float], seconds: float):
-        self.data.setdefault((stage, loc), []).append((dict(env), seconds))
+        """Record a measurement; a new one replaces the previous one at the same env (re-profiling)."""
+        pts = self.data.setdefault((stage, loc), [])
+        pts[:] = [(e, v) for e, v in pts if e != dict(env)]
+        pts.append((dict(env), seconds))
 
     def add_run(self, env: Mapping[str, float], plan: dict, stats: dict, native: Optional[Mapping[str, Sequence[str]]] = None):
         """Record a runtime `forward`/`read_memory` statistics dict (stage_us) under its plan."""
