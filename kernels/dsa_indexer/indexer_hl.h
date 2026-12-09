@@ -90,9 +90,12 @@ void dsa_read_keys(const int L_pad, tapa::async_mmap<dsa_line>& key_mem, tapa::o
 // One PE per key channel: exact int dot products of its keys with all 64 heads.
 void dsa_pe(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_line>& key_in,
             tapa::ostream<dsa_dots>& dots_out) {
+    // 1024 banks of 8 x 16 bits: LUTRAM (as block RAM they took 4096 RAMB18 for the 4 PEs,
+    // more than the U55C dynamic region has).
     ap_int<16> q[DSA_HEADS][DSA_DIM];
 #pragma HLS array_partition variable=q complete dim=1
 #pragma HLS array_partition variable=q cyclic factor=16 dim=2
+#pragma HLS bind_storage variable=q type=ram_1p impl=lutram
     for (int i = 0; i < DSA_HEADS * DSA_KEY_LINES; ++i) {
 #pragma HLS pipeline II=1
         const dsa_line line = q_in.read();
