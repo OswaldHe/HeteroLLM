@@ -16,7 +16,7 @@
     "batch": 1,
     "seq_len": 8192
    },
-   "seconds": 9.7724e-05
+   "seconds": 9.565600000000001e-05
   },
   {
    "stage": "prepare_mem",
@@ -25,7 +25,7 @@
     "batch": 1,
     "seq_len": 32768
    },
-   "seconds": 0.00027832350000000003
+   "seconds": 0.000261706
   },
   {
    "stage": "prepare_mem",
@@ -34,7 +34,7 @@
     "batch": 1,
     "seq_len": 131072
    },
-   "seconds": 0.0009921399999999999
+   "seconds": 0.0009476875
   },
   {
    "stage": "prepare_mem",
@@ -43,7 +43,7 @@
     "batch": 1,
     "seq_len": 524288
    },
-   "seconds": 0.0042444115
+   "seconds": 0.004006951
   },
   {
    "stage": "apply_mem",
@@ -52,7 +52,7 @@
     "batch": 1,
     "seq_len": 8192
    },
-   "seconds": 6.297e-05
+   "seconds": 6.1375e-05
   },
   {
    "stage": "apply_mem",
@@ -61,7 +61,7 @@
     "batch": 1,
     "seq_len": 32768
    },
-   "seconds": 6.3254e-05
+   "seconds": 7.225049999999999e-05
   },
   {
    "stage": "apply_mem",
@@ -70,7 +70,7 @@
     "batch": 1,
     "seq_len": 131072
    },
-   "seconds": 8.66545e-05
+   "seconds": 0.00011372999999999998
   },
   {
    "stage": "apply_mem",
@@ -79,7 +79,7 @@
     "batch": 1,
     "seq_len": 524288
    },
-   "seconds": 0.00017273399999999996
+   "seconds": 0.00012934
   },
   {
    "stage": "compute_rel",
@@ -88,7 +88,7 @@
     "batch": 1,
     "seq_len": 8192
    },
-   "seconds": 0.00013910399999999997
+   "seconds": 0.0001060355
   },
   {
    "stage": "compute_rel",
@@ -97,7 +97,7 @@
     "batch": 1,
     "seq_len": 32768
    },
-   "seconds": 0.000330048
+   "seconds": 0.00013981049999999999
   },
   {
    "stage": "compute_rel",
@@ -106,7 +106,7 @@
     "batch": 1,
     "seq_len": 131072
    },
-   "seconds": 0.001149509
+   "seconds": 0.00028363099999999995
   },
   {
    "stage": "compute_rel",
@@ -115,7 +115,7 @@
     "batch": 1,
     "seq_len": 524288
    },
-   "seconds": 0.004429505499999999
+   "seconds": 0.0009027124999999999
   },
   {
    "stage": "retrieval",
@@ -124,7 +124,7 @@
     "batch": 1,
     "seq_len": 8192
    },
-   "seconds": 5.67295e-05
+   "seconds": 5.4415e-05
   },
   {
    "stage": "retrieval",
@@ -133,7 +133,7 @@
     "batch": 1,
     "seq_len": 32768
    },
-   "seconds": 5.960949999999999e-05
+   "seconds": 6.20095e-05
   },
   {
    "stage": "retrieval",
@@ -142,7 +142,7 @@
     "batch": 1,
     "seq_len": 131072
    },
-   "seconds": 9.3655e-05
+   "seconds": 9.605e-05
   },
   {
    "stage": "retrieval",
@@ -151,7 +151,7 @@
     "batch": 1,
     "seq_len": 524288
    },
-   "seconds": 0.0002306585
+   "seconds": 0.000230726
   }
  ],
  "energy": [
@@ -166,18 +166,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0002916635063578337,
+   "forward_s": 0.00027054226420095747,
    "busy_s": {
-    "dense": 0.0002588035
+    "dense": 0.0002218255
    },
    "power_w": {
-    "dense": 94.17365269461078
+    "dense": 70.28
    },
    "idle_w": {
     "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.027467017751435036
+    "dense": 0.01901371032804329
    }
   },
   {
@@ -191,18 +191,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0004982689561440197,
+   "forward_s": 0.00030488810652480803,
    "busy_s": {
-    "dense": 0.00045291149999999997
+    "dense": 0.0002740705
    },
    "power_w": {
-    "dense": 143.90728476821192
+    "dense": 91.29098360655738
    },
    "idle_w": {
     "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.07170453256297714
+    "dense": 0.027833535134590567
    }
   },
   {
@@ -216,18 +216,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.00136069586963019,
+   "forward_s": 0.00041581351158989443,
    "busy_s": {
-    "dense": 0.0013298185
+    "dense": 0.0004934109999999999
    },
    "power_w": {
-    "dense": 168.26490066225165
+    "dense": 128.3470588235294
    },
    "idle_w": {
     "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.22895735533486003
+    "dense": 0.05336844123164651
    }
   },
   {
@@ -241,18 +241,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0048249560143805775,
+   "forward_s": 0.0009026369799452999,
    "busy_s": {
-    "dense": 0.004832897999999999
+    "dense": 0.0012627784999999997
    },
    "power_w": {
-    "dense": 168.01162790697674
+    "dense": 161.24404761904762
    },
    "idle_w": {
     "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.8106487145556391
+    "dense": 0.14554484017701327
    }
   }
  ]

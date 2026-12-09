@@ -97,11 +97,17 @@ public:
 protected:
     void run_ref_kernel(const KeyIndex& idx, const Query& q, IndexScore& s) override;
 #ifdef HETEROLLM_WITH_HIP
+    /// Exact. Packed int16 dot products with int32 accumulators when
+    /// max|q| max|k| d_index < 2^31 rules out overflow, 64-bit accumulators otherwise.
     void run_dense_kernel(const KeyIndex& idx, const Query& q, IndexScore& s) override;
 #endif
 
 private:
     Config cfg_;
+#ifdef HETEROLLM_WITH_HIP
+    uint64_t kmax_version_ = ~0ull;
+    int kmax_ = 0;  ///< max |k| of the key index version kmax_version_
+#endif
 };
 
 using TopK = TopKRetrieval<IndexScore, TopKIds>;

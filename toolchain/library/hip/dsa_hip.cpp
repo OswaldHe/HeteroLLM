@@ -51,6 +51,97 @@ __global__ void rope_quantize(const float* rows, int16_t* out, size_t tokens, in
 constexpr int kWavesPerBlock = 4;
 constexpr int kBlockTokens = 4;
 constexpr int kPasses = 4;
+typedef short short2_t __attribute__((ext_vector_type(2)));
+
+// Max |v| over n int16 values into *out (atomicMax over blocks).
+__global__ void abs_max16(const int16_t* v, size_t n, int* out) {
+    int m = 0;
+    for (size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += static_cast<size_t>(gridDim.x) * blockDim.x)
+        m = max(m, abs(static_cast<int>(v[i])));
+    for (int off = kWave / 2; off > 0; off >>= 1) m = max(m, __shfl_down(m, off, kWave));
+    if (threadIdx.x % kWave == 0) atomicMax(out, m);
+}
+
+// Same tiling as lightning_indexer, int32 accumulators fed by v_dot2_i32_i16 over
+// dimension pairs; exact when max|q| max|k| Di < 2^31 (checked by the caller).
+__global__ void lightning_indexer_dot2(const int16_t* k, const int16_t* q, const float* w, float* out, int L, int H,
+                                       int Di) {
+    extern __shared__ int32_t sm32[];
+    const int D2 = Di / 2;
+    int32_t* qt = sm32;                                                   // [D2][H] packed pairs
+    int32_t* krow = sm32 + D2 * H;                                        // [waves][kBlockTokens][D2]
+    float* part = reinterpret_cast<float*>(krow + kWavesPerBlock * kBlockTokens * D2);  // [waves][kBlockTokens][H]
+    const int b = blockIdx.y;
+    const int32_t* q2 = reinterpret_cast<const int32_t*>(q + static_cast<size_t>(b) * H * Di);
+    for (int i = threadIdx.x; i < H * D2; i += blockDim.x) {
+        const int h = i / D2, c = i % D2;
+        qt[c * H + h] = q2[i];
+    }
+    const int wid = threadIdx.x / kWave, lane = threadIdx.x % kWave;
+    int32_t* kw = krow + wid * kBlockTokens * D2;
+    float* pw = part + wid * kBlockTokens * H;
+    const int32_t* k2 = reinterpret_cast<const int32_t*>(k);
+    for (int pass = 0; pass < kPasses; ++pass) {
+        const int l0 = ((blockIdx.x * kPasses + pass) * kWavesPerBlock + wid) * kBlockTokens;
+        for (int i = lane; i < kBlockTokens * D2; i += kWave) {
+            const int l = min(l0 + i / D2, L - 1);
+            kw[i] = k2[(static_cast<size_t>(b) * L + l) * D2 + i % D2];
+        }
+        __syncthreads();
+        for (int h = lane; h < H; h += kWave) {
+            int acc[kBlockTokens] = {};
+            for (int c = 0; c < D2; ++c) {
+                const int32_t qv = qt[c * H + h];
+                const short2_t qp = *reinterpret_cast<const short2_t*>(&qv);
+                for (int t = 0; t < kBlockTokens; ++t)
+                    acc[t] = __builtin_amdgcn_sdot2(qp, *reinterpret_cast<const short2_t*>(&kw[t * D2 + c]), acc[t], false);
+            }
+            for (int t = 0; t < kBlockTokens; ++t) pw[t * H + h] = static_cast<float>(acc[t] > 0 ? acc[t] : 0);
+        }
+        __syncthreads();
+        if (lane < kBlockTokens && l0 + lane < L) {
+            float total = 0.0f;
+            for (int h = 0; h < H; ++h) total = __fadd_rn(total, __fmul_rn(w[b * H + h], pw[lane * H + h]));
+            out[static_cast<size_t>(b) * L + l0 + lane] = total;
+        }
+        __syncthreads();
+    }
+}
+
+// One token per lane, its key row in registers (D4 x 8 int16), the query as packed
+// pairs in LDS read 128 bits at a time; v_dot2_i32_i16 with int32 accumulators
+// (exact under the caller's overflow bound); ReLU-weighted head sum in head order.
+template <int D4>
+__global__ void lightning_indexer_tok(const int16_t* k, const int16_t* q, const float* w, float* out, int L, int H) {
+    extern __shared__ int4 smq[];  // [H][D4] (8 int16 each)
+    float* ws = reinterpret_cast<float*>(smq + H * D4);
+    const int b = blockIdx.y;
+    const int4* q4 = reinterpret_cast<const int4*>(q + static_cast<size_t>(b) * H * D4 * 8);
+    for (int i = threadIdx.x; i < H * D4; i += blockDim.x) smq[i] = q4[i];
+    for (int h = threadIdx.x; h < H; h += blockDim.x) ws[h] = w[b * H + h];
+    __syncthreads();
+    const int l = blockIdx.x * blockDim.x + threadIdx.x;
+    if (l >= L) return;
+    const int4* kr = reinterpret_cast<const int4*>(k + (static_cast<size_t>(b) * L + l) * D4 * 8);
+    int4 kreg[D4];
+#pragma unroll
+    for (int c = 0; c < D4; ++c) kreg[c] = kr[c];
+    float total = 0.0f;
+    for (int h = 0; h < H; ++h) {
+        int acc = 0;
+#pragma unroll
+        for (int c = 0; c < D4; ++c) {
+            const int4 qv = smq[h * D4 + c];
+            acc = __builtin_amdgcn_sdot2(*reinterpret_cast<const short2_t*>(&qv.x), *reinterpret_cast<const short2_t*>(&kreg[c].x), acc, false);
+            acc = __builtin_amdgcn_sdot2(*reinterpret_cast<const short2_t*>(&qv.y), *reinterpret_cast<const short2_t*>(&kreg[c].y), acc, false);
+            acc = __builtin_amdgcn_sdot2(*reinterpret_cast<const short2_t*>(&qv.z), *reinterpret_cast<const short2_t*>(&kreg[c].z), acc, false);
+            acc = __builtin_amdgcn_sdot2(*reinterpret_cast<const short2_t*>(&qv.w), *reinterpret_cast<const short2_t*>(&kreg[c].w), acc, false);
+        }
+        total = __fadd_rn(total, __fmul_rn(ws[h], static_cast<float>(acc > 0 ? acc : 0)));
+    }
+    out[static_cast<size_t>(b) * L + l] = total;
+}
+
 __global__ void lightning_indexer(const int16_t* k, const int16_t* q, const float* w, float* out, int L, int H, int Di) {
     extern __shared__ int16_t sm16[];
     int16_t* qt = sm16;                                                   // [Di][H]
@@ -227,9 +318,37 @@ void LightningIndexer::run_dense_kernel(const KeyIndex& idx, const Query& q, Ind
     dim3 grid((L + per_block - 1) / per_block, B);
     const size_t shmem = (H * Di + kWavesPerBlock * kBlockTokens * Di) * sizeof(int16_t) +
                          kWavesPerBlock * kBlockTokens * H * sizeof(float);
-    lightning_indexer<<<grid, kWavesPerBlock * kWave, shmem>>>(idx.data(here()), q.data(here()),
-                                                              q.field_data<float>(1, here()), s.data(here()),
-                                                              static_cast<int>(L), static_cast<int>(H), static_cast<int>(Di));
+    // Overflow bound for 32-bit accumulation: max|k| per key-index version, max|q| per call.
+    static thread_local Scratch max_buf;
+    auto* mx = static_cast<int*>(max_buf.get(2 * sizeof(int)));
+    int host[2] = {kmax_, 0};
+    if (idx.version() != kmax_version_) {
+        check(hipMemset(mx, 0, 2 * sizeof(int)), "hipMemset");
+        abs_max16<<<256, 256>>>(idx.data(here()), B * L * Di, mx);
+        abs_max16<<<1, 256>>>(q.data(here()), B * H * Di, mx + 1);
+        check(hipMemcpy(host, mx, 2 * sizeof(int), hipMemcpyDeviceToHost), "hipMemcpy");
+        kmax_ = host[0];
+        kmax_version_ = idx.version();
+    } else {
+        check(hipMemset(mx + 1, 0, sizeof(int)), "hipMemset");
+        abs_max16<<<1, 256>>>(q.data(here()), B * H * Di, mx + 1);
+        check(hipMemcpy(host + 1, mx + 1, sizeof(int), hipMemcpyDeviceToHost), "hipMemcpy");
+    }
+    const bool narrow = Di % 2 == 0 && static_cast<int64_t>(kmax_) * host[1] * static_cast<int64_t>(Di) < (int64_t{1} << 31);
+    if (narrow && Di == 128) {
+        lightning_indexer_tok<16><<<dim3((L + 255) / 256, B), 256, H * 16 * sizeof(int4) + H * sizeof(float)>>>(
+            idx.data(here()), q.data(here()), q.field_data<float>(1, here()), s.data(here()), static_cast<int>(L),
+            static_cast<int>(H));
+    } else if (narrow) {
+        lightning_indexer_dot2<<<grid, kWavesPerBlock * kWave, shmem>>>(idx.data(here()), q.data(here()),
+                                                                       q.field_data<float>(1, here()), s.data(here()),
+                                                                       static_cast<int>(L), static_cast<int>(H),
+                                                                       static_cast<int>(Di));
+    } else {
+        lightning_indexer<<<grid, kWavesPerBlock * kWave, shmem>>>(idx.data(here()), q.data(here()),
+                                                                  q.field_data<float>(1, here()), s.data(here()),
+                                                                  static_cast<int>(L), static_cast<int>(H), static_cast<int>(Di));
+    }
     check(hipGetLastError(), "lightning_indexer");
 }
 
