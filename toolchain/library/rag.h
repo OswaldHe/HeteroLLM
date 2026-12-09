@@ -79,10 +79,16 @@ public:
 
 class BM25IndexBuilder : public PrepareMem<Corpus, BM25Index> {
 public:
-    explicit BM25IndexBuilder(const BM25Config& c) : cfg_(c) {}
+    explicit BM25IndexBuilder(const BM25Config& c) : cfg_(c) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const Corpus& c, BM25Index& idx) override;
+#ifdef HETEROLLM_WITH_HIP
+    /// Segmented sort + run-length encoding + scans on the GPU; only the idf of
+    /// each distinct term (one log per term) is evaluated on the host, so the
+    /// index is bit-identical to the functional definition.
+    void run_dense_kernel(const Corpus& c, BM25Index& idx) override;
+#endif
 
 private:
     BM25Config cfg_;
@@ -106,10 +112,13 @@ using ScoreTopK = Fused<BM25Score, DocTopK>;
 
 class PromptBuilder : public ApplyMem<Corpus, DocIds, NoData, QueryTokens, Prompt, RetMode::INDEX> {
 public:
-    explicit PromptBuilder(int32_t sep) : sep_(sep) {}
+    explicit PromptBuilder(int32_t sep) : sep_(sep) { HETEROLLM_NATIVE_DENSE(); }
 
 protected:
     void run_ref_kernel(const Corpus& c, const DocIds& ids, const QueryTokens& q, Prompt& out) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const Corpus& c, const DocIds& ids, const QueryTokens& q, Prompt& out) override;
+#endif
 
 private:
     int32_t sep_;

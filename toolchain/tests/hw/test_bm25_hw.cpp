@@ -28,22 +28,36 @@ Pipeline run(runtime::Params p, const Plan* plan) {
 
 }  // namespace
 
-TEST_CASE("hw: HIP BM25 scoring is bit-identical to the functional definition") {
+TEST_CASE("hw: HIP BM25-RAG (index, scoring, top-k, prompt) is bit-identical to the functional definition") {
     if (!hip::available()) {
         MESSAGE("no HIP GPU visible: skipped");
         return;
     }
     runtime::register_library();
-    DeviceGuard guard;
-    runtime::Params p;
-    p.num = {{"top_k", 16}};
-    Pipeline ref = run(p, nullptr);
-    hip::install(0);
-    Plan plan = ref.uniform_plan(Location::HOST);
-    plan.stages["compute_rel"] = plan.stages["retrieval"] = Location::DENSE;
-    Pipeline g = run(p, &plan);
-    CHECK(g.get<rag::DocScore>().to_vector() == ref.get<rag::DocScore>().to_vector());
-    CHECK(g.get<rag::DocIds>().to_vector() == ref.get<rag::DocIds>().to_vector());
+    for (std::string variant : {"precomputed", "manual"}) {
+        CAPTURE(variant);
+        DeviceGuard guard;
+        runtime::Params p;
+        p.num = {{"top_k", 16}};
+        p.str = {{"variant", variant}};
+        Pipeline ref = run(p, nullptr);
+        hip::install(0);
+        Plan plan = ref.uniform_plan(Location::DENSE);
+        Pipeline g = run(p, &plan);
+        for (auto& st : g.stages()) CHECK(st->impl(Location::DENSE) == KernelImpl::NATIVE);
+        auto& gi = g.get<rag::BM25Index>();
+        auto& ri = ref.get<rag::BM25Index>();
+        for (size_t f = 0; f < ri.num_fields(); ++f) {
+            CAPTURE(f);
+            std::vector<uint8_t> a(gi.field(f).bytes()), b(ri.field(f).bytes());
+            gi.read_field_to_host(f, a.data());
+            ri.read_field_to_host(f, b.data());
+            CHECK(a == b);
+        }
+        CHECK(g.get<rag::DocScore>().to_vector() == ref.get<rag::DocScore>().to_vector());
+        CHECK(g.get<rag::DocIds>().to_vector() == ref.get<rag::DocIds>().to_vector());
+        CHECK(g.get<rag::Prompt>().to_vector() == ref.get<rag::Prompt>().to_vector());
+    }
 }
 
 #ifdef HETEROLLM_WITH_TAPA
