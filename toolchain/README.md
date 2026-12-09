@@ -246,11 +246,12 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   | --- | --- | --- | --- |
   | `dsa` (64 index heads) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens |
   | `dsa` (16 index heads) | `dsa_indexer/indexer_top` (manual) | ComputeRel+Retrieval | width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
-  | `bm25_rag`, `bm25_rerank` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | precomputed: 16 document channels × 16 lanes, documents grouped by length |
+  | `bm25_rag`, `bm25_rerank` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | precomputed: 16 document channels × 16 lanes, documents grouped by length, per-channel sorted top-64 and a final merge |
   | `lserve` | `lserve/lserve_bound_top` (bound) or `lserve/indexer_lserve_long` (maxdot) | ComputeRel+Retrieval | bound: 16 page channels, per-channel sorted top-64 and a final merge (canonical order) |
-  | `seer_*`, `variant="int"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | d_gate 128, top-k ≤ 64 |
+  | `seer_*`, `variant="int"` | `seerattention/seer_{topk,threshold}_hl_top` | ComputeRel+Retrieval | gate keys resident over 16 channels (only the query moves per call), exact integer scores; top-k: per-channel sorted top-64 and a merge; threshold: ids in ascending order. d_gate 128, top-k ≤ 64 |
+  | `seer_*`, `variant="int"`, `fpga_kernel="manual"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | manual-deployment kernels; d_gate 128, top-k ≤ 64 |
   | `hmt` | `hmt/hmt_recall_top` | ComputeRel+Retrieval | keys over 4 channels, scores and two-pass softmax on chip, recall over 16 channels; d_key 128, d_model 4096 |
-  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
+  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports, heads h and h + 8 share table port h (29 ports; the U55C HBM subsystem takes at most 32), pipelined table gathers; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
   | `moe` | `moe/moe_fpga_top` | ComputeRel+Retrieval+ApplyMem | hidden 7168, inter 2048, 256 experts, top-8 in 2 groups, zero dequant shifts; about 34 resident experts per half on the board |
 
   The GPU-FPGA plans of the paper run the fused stage on DF and the other
@@ -258,6 +259,8 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   link without a board; `tools/cosim_profile.sbatch` profiles each wrapper
   against its `.xo`. In RTL co-simulation the stage time is the simulated kernel
   time plus a launch overhead (`HETEROLLM_COSIM_LAUNCH_US`, default 15 us).
+  Kernels with floating-point datapaths (HMT, BM25) simulate slowly, so they
+  are profiled at small sizes and extrapolated along the size axis.
 - **GPU↔FPGA P2P.** With a deployment bitstream installed, DF buffers up to
   `HETEROLLM_P2P_MAX_MB` (default 4 MB: queries, ids, outputs) are XRT p2p
   buffers in U55C HBM, mapped for the host and registered with the GPU
@@ -282,13 +285,17 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
 
   It records the average power, the busy time per location and the energy per
   call. Given such profiles, the explorer replaces the devices' datasheet
-  active/idle power with the measured values. The MI210 idles at 44 W.
+  active/idle power with the measured values. Idle power is a device
+  property: `tools/measure_idle.py` measures it once the device has settled
+  (the lowest of several windows) and the report uses it for every workload;
+  the MI210 idles at about 44 W.
   `tools/gpu_profile.sh` measures the GPU-centric baseline (latency + energy)
   of every workload.
 - **Results.** `tools/report.py` runs the explorer on the measured profiles
   of every workload. It prints the deployed mapping, latency, energy, and
-  speedup / energy reduction over GPU-only, i.e. the paper's Table III and
-  Figs. 8-9. Rows marked `measured` use only profiled kernels.
+  speedup / energy reduction over GPU-only, and over the manual GPU-FPGA
+  deployment where its kernels are profiled (`*_manual`, `lserve_maxdot`,
+  `bm25_manual`), i.e. the paper's Table III and Figs. 8-9. Rows marked `measured` use only profiled kernels.
   `--allow-modeled` adds projected rows for kernels that are not profiled yet;
   their DF latencies stay uncalibrated until FPGA kernels are measured. A fused
   stage without its own profile is costed as the sum of its profiled parts,
