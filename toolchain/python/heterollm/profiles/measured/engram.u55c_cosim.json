@@ -12,7 +12,7 @@
    "env": {
     "tokens": 4
    },
-   "seconds": 0.00019099300016593934
+   "seconds": 0.00014114399994277953
   },
   {
    "stage": "compute_rel+retrieval",
@@ -20,7 +20,7 @@
    "env": {
     "tokens": 8
    },
-   "seconds": 0.000254010000038147
+   "seconds": 0.00016198200015258787
   }
  ],
  "energy": []

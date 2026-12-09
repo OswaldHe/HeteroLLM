@@ -248,6 +248,7 @@ class MultXorHash : public ComputeRel<TableLayout, TokenWindow, NgramRows> {
 public:
     MultXorHash(int64_t pad_id, int64_t m0, int64_t m1, int64_t m2) : pad_(pad_id), m_{m0, m1, m2} {
         HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<TokenWindow>(1);  // the token ids, not the hidden states
     }
     int64_t pad_id() const { return pad_; }
     int64_t mult(int i) const { return m_[i]; }
@@ -293,7 +294,10 @@ public:
         size_t groups, hidden, conv_k = 4, dilation = 3;
         std::vector<float> norm1, norm2, conv, conv_norm;  ///< [G D], [G D], [G D, conv_k], [G D]
     };
-    explicit GateConv(Weights w) : w_(std::move(w)) { HETEROLLM_NATIVE_DENSE(); }
+    explicit GateConv(Weights w) : w_(std::move(w)) {  // the hidden states (field 1)
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<TokenWindow>(2);
+    }
 
 protected:
     void run_ref_kernel(const EngramKV& kv, const TokenWindow& w, GatedHidden& out) override;
