@@ -4,7 +4,7 @@
 #   sbatch --export=ALL,TC="hw: the U55C MoE*" toolchain/tools/csim_test.sbatch
 #SBATCH -J hl-csim
 #SBATCH -p batch
-#SBATCH -c 16
+#SBATCH -c 8
 #SBATCH --mem=32G
 #SBATCH -t 1-00:00:00
 #SBATCH --exclude=c04

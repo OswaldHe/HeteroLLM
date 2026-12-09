@@ -5,7 +5,7 @@
 #SBATCH -J hl-onboard
 #SBATCH -p xrtb
 #SBATCH --gpus=mi210:1,u55c:1
-#SBATCH -c 16
+#SBATCH -c 8
 #SBATCH --mem=96G
 #SBATCH -t 1-00:00:00
 #SBATCH -o toolchain/build/onboard/%x.%j.out
@@ -42,7 +42,12 @@ make -j16 HIP=1 TAPA=1 python PYTHON=$PY
 export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MANUAL_XCLBIN
 [ -f "$BM25_PRE_XCLBIN" ] && export HETEROLLM_BM25_BITSTREAM=$BM25_PRE_XCLBIN
 for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
-./build-hip-tapa/heterollm_tests -tc="hw:*"
+# One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
+for TC in "hw: HIP*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" \
+          "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*"; do
+  echo "=== $TC"
+  timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
+done
 
 # 2. DSA, fused indexer (16 index heads as in the bitstream): GPU vs U55C.
 P=d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048
