@@ -6,10 +6,11 @@
 #   srun --jobid=<gpu job> --overlap bash tools/gpu_profile.sh
 set -o pipefail
 PY=${PY:-$HOME/miniconda3/bin/python}
-OUT=python/heterollm/profiles/measured
+OUT=${OUT:-python/heterollm/profiles/measured}
 E=${ENERGY_SECONDS:-5}
 run() {  # name, params, sweep, [extra args]
   local name=${1%%.x} out=$OUT/${1%%.x}.mi210.json; shift
+  [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]] && return  # ONLY="a b": just these profiles
   local pipe=${name%_int}
   $PY tools/profile_pipeline.py --pipeline "$pipe" --param "$1" --devices dense=hip --plans dense \
       --sweep "$2" --repeat 10 --energy "$E" --out "$out" "${@:3}" || echo "FAILED: $name"
