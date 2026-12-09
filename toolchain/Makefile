@@ -46,7 +46,7 @@ endif
 LIB_SRCS := $(wildcard library/*.cpp) runtime/devices.cpp
 LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS))
 LIBA     := $(BUILD)/libheterollm.a
-HEADERS  := $(wildcard frontend/include/heterollm/*.h runtime/include/heterollm/runtime/*.h library/*.h)
+HEADERS  := $(wildcard frontend/include/heterollm/*.h runtime/include/heterollm/runtime/*.h library/*.h library/fpga/*.h)
 
 # Performance counting build: library sources with injected counters (functional definitions only).
 COUNT_SRCS := $(patsubst library/%.cpp,build/count/%.cpp,$(wildcard library/*.cpp))

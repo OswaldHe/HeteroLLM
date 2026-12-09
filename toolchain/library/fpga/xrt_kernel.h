@@ -13,8 +13,15 @@
 #ifndef HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 #define HETEROLLM_LIBRARY_FPGA_XRT_KERNEL_H_
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <regex>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -22,6 +29,7 @@
 #include <utility>
 
 #include <ap_int.h>
+#include <gflags/gflags.h>
 #include <tapa.h>
 
 #include "heterollm/device.h"
@@ -68,16 +76,49 @@ static_assert(sizeof(tapa::vec_t<ap_uint<32>, 16>) == 64, "packed 32-bit lines")
 static_assert(sizeof(tapa::vec_t<ap_int<16>, 16>) == 32, "packed 16-bit half lines");
 static_assert(sizeof(tapa::vec_t<ap_int<16>, 32>) == 64, "packed 16-bit lines");
 
+/// Simulated time (ns) at which the co-simulation finished, from the xsim logs
+/// under `dir` ("$finish called at time : <t> <unit>"); < 0 if not found.
+inline double xosim_finish_ns(const std::string& dir) {
+    static const std::regex re(R"(\$finish called at time\s*:\s*([0-9.]+)\s*(fs|ps|ns|us|ms))");
+    double best = -1.0;
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(dir, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file() || it->path().extension() != ".log") continue;
+        std::ifstream in(it->path());
+        std::string line;
+        while (std::getline(in, line)) {
+            std::smatch m;
+            if (!std::regex_search(line, m, re)) continue;
+            const double v = std::stod(m[1]);
+            const std::string u = m[2];
+            const double scale = u == "fs" ? 1e-6 : u == "ps" ? 1e-3 : u == "ns" ? 1.0 : u == "us" ? 1e3 : 1e6;
+            best = std::max(best, v * scale);
+        }
+    }
+    return best;
+}
+
 /// tapa::invoke that, for an RTL co-simulation (".xo"), reports the simulated
-/// kernel time plus the launch overhead to SimClock in place of the
-/// simulation's wall time (see heterollm::SimClock).
+/// kernel time (from the xsim log) plus the launch overhead to SimClock in
+/// place of the simulation's wall time (see heterollm::SimClock). The xsim work
+/// directory is kept when HETEROLLM_KEEP_XOSIM is set.
 template <typename F, typename... Args>
 int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
+    if (!is_xo(bitstream)) return tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+    static int run = 0;
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("hl_xosim_" + std::to_string(::getpid()) + "_" + std::to_string(run++));
+    gflags::SetCommandLineOption("xosim_work_dir", dir.c_str());
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
-    if (is_xo(bitstream)) {
-        const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
-        SimClock::add(wall, static_cast<double>(ns) * 1e-3 + cosim_launch_us());
+    const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    const double sim_ns = xosim_finish_ns(dir.string());
+    if (sim_ns >= 0) SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
+    else std::fprintf(stderr, "timed_invoke: no simulated finish time under %s; stage time is wall time\n", dir.c_str());
+    if (!std::getenv("HETEROLLM_KEEP_XOSIM")) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
     }
     return ns;
 }

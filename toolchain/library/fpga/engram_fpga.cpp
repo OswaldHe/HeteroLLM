@@ -8,8 +8,8 @@
  * [5120 x 1024] projection. The int16 tables are passed to the kernel in place
  * (tapa::vec_t<ap_int<16>, 16> has the layout of int16_t[16]); the projection
  * is split into the kernel's 8 channels (head h and h + 8 per channel) once.
- * The kernel works on token pairs: an odd window gets one padding token at the
- * end, whose output is dropped (hashes only look backwards).
+ * The kernel works on groups of TOK_PAR tokens: a window is padded at the end,
+ * and the padding outputs are dropped (hashes only look backwards).
  */
 #include "kernel_includes.h"
 
@@ -45,7 +45,8 @@ public:
 protected:
     void run_df_kernel(const TableLayout& l, const TokenWindow& w, const EngramTable16& t, EngramKV& kv) override {
         check_layout(l, t);
-        const size_t S = w.numel(), Lp = (S + 1) / 2 * 2;
+        constexpr size_t P = k::TOK_PAR;
+        const size_t S = w.numel(), Lp = (S + P - 1) / P * P;
         if (S == 0) {
             kv.resize({0, static_cast<size_t>(k::KV_PROJ_ROWS)});
             return;
@@ -53,14 +54,15 @@ protected:
         if (weights_[0].empty()) split_weights();
         std::vector<int> tokens(Lp, 0);
         std::copy(w.data(here()), w.data(here()) + S, tokens.begin());
-        const size_t out_vecs = Lp / 2 * k::KV_PROJ_ROWS_DIV_16;
-        std::vector<FVec> out[2] = {std::vector<FVec>(out_vecs), std::vector<FVec>(out_vecs)};
+        const size_t out_vecs = Lp / P * k::KV_PROJ_ROWS_DIV_16;
+        std::vector<FVec> out[P];
+        for (auto& o : out) o.assign(out_vecs, FVec{});
         const int64_t* lay = l.data(here());
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
             run_xrt(bit, tokens, lay, t, out);
         } else {
-            std::array<Vec*, kCh> lo, hi, wp;
+            std::array<Vec*, kCh> lo, hi, wp, wq;
             std::array<uint64_t, kCh> lo_n, hi_n, wn;
             auto* tab = const_cast<int16_t*>(t.data(here()));
             for (int h = 0; h < kCh; ++h) {
@@ -69,21 +71,27 @@ protected:
                 hi[h] = reinterpret_cast<Vec*>(tab + lay[(h + kCh) * 2] * k::EMBED_DIM);
                 hi_n[h] = static_cast<uint64_t>(lay[(h + kCh) * 2 + 1]) * k::EMBED_DIM_DIV_16;
                 wp[h] = reinterpret_cast<Vec*>(weights_[h].data());
-                wn[h] = k::KV_WEIGHT_VECS_PER_CHANNEL;
+                wq[h] = reinterpret_cast<Vec*>(weights_b_[h].data());
+                wn[h] = k::KV_WEIGHT_VECS_PER_PORT;
             }
-            std::array<FVec*, 2> op = {out[0].data(), out[1].data()};
-            std::array<uint64_t, 2> on = {out_vecs, out_vecs};
+            std::array<FVec*, P> op;
+            std::array<uint64_t, P> on;
+            for (size_t i = 0; i < P; ++i) {
+                op[i] = out[i].data();
+                on[i] = out_vecs;
+            }
             fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(hash_->pad_id()), hash_->mult(0),
                          hash_->mult(1), hash_->mult(2), tapa::read_only_mmap<int>(tokens),
                          tapa::read_only_mmaps<Vec, kCh>(lo, lo_n), tapa::read_only_mmaps<Vec, kCh>(hi, hi_n),
-                         tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::write_only_mmaps<FVec, 2>(op, on));
+                         tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::read_only_mmaps<Vec, kCh>(wq, wn),
+                         tapa::write_only_mmaps<FVec, P>(op, on));
         }
         kv.resize({S, static_cast<size_t>(k::KV_PROJ_ROWS)});
         float* o = kv.data(here());
         for (size_t s = 0; s < S; ++s)
             for (int rb = 0; rb < k::KV_PROJ_ROWS_DIV_16; ++rb)
                 for (int j = 0; j < 16; ++j)
-                    o[s * k::KV_PROJ_ROWS + rb * 16 + j] = out[s % 2][(s / 2) * k::KV_PROJ_ROWS_DIV_16 + rb][j];
+                    o[s * k::KV_PROJ_ROWS + rb * 16 + j] = out[s % P][(s / P) * k::KV_PROJ_ROWS_DIV_16 + rb][j];
     }
 
 private:
@@ -96,27 +104,36 @@ private:
                 throw NotImplementedError("engram FPGA kernel: table sizes must be the kernel's hash moduli (rows_per_head = 0)");
     }
 
-    /// Channel h: [5120 x 128] = columns of head h, then of head h + 8.
+    /// Channel h: [5120 x 128] = columns of head h, then of head h + 8, as 16-wide vectors;
+    /// even vectors go to port a (weights_), odd ones to port b (weights_b_).
     void split_weights() {
         const auto& W = proj_->weights();
+        std::vector<int16_t> full(static_cast<size_t>(k::KV_PROJ_ROWS) * k::KV_WEIGHT_COLS_PER_CHANNEL);
         for (int h = 0; h < kCh; ++h) {
-            weights_[h].resize(static_cast<size_t>(k::KV_PROJ_ROWS) * k::KV_WEIGHT_COLS_PER_CHANNEL);
             for (int r = 0; r < k::KV_PROJ_ROWS; ++r)
                 for (int c = 0; c < k::KV_WEIGHT_COLS_PER_CHANNEL; ++c) {
                     const int head = c < k::EMBED_DIM ? h : h + kCh;
-                    weights_[h][static_cast<size_t>(r) * k::KV_WEIGHT_COLS_PER_CHANNEL + c] =
+                    full[static_cast<size_t>(r) * k::KV_WEIGHT_COLS_PER_CHANNEL + c] =
                         W[static_cast<size_t>(r) * k::KV_PROJ_COLS + head * k::EMBED_DIM + c % k::EMBED_DIM];
                 }
+            weights_[h].resize(full.size() / 2);
+            weights_b_[h].resize(full.size() / 2);
+            for (size_t v = 0; v < full.size() / 16; ++v)
+                std::copy(full.begin() + v * 16, full.begin() + v * 16 + 16,
+                          (v % 2 ? weights_b_[h] : weights_[h]).begin() + (v / 2) * 16);
         }
     }
 
     void run_xrt(const std::string& bit, const std::vector<int>& tokens, const int64_t* lay, const EngramTable16& t,
-                 std::vector<FVec> (&out)[2]) {
+                 std::vector<FVec> (&out)[k::TOK_PAR]) {
         auto x = fpga::XrtKernel::get(bit, "engram_fpga_top");
         const int16_t* tab = t.data(here());
         if (tables_.empty()) {
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(22 + h, weights_[h].size() * 2));
+            for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(22 + kCh + h, weights_b_[h].size() * 2));
             for (int h = 0; h < kCh; ++h) fpga::XrtKernel::upload(weight_bo_[h], weights_[h].data(), weights_[h].size() * 2);
+            for (int h = 0; h < kCh; ++h)
+                fpga::XrtKernel::upload(weight_bo_[kCh + h], weights_b_[h].data(), weights_b_[h].size() * 2);
         }
         if (t.version() != version_) {  // the tables stay resident in HBM until they change
             tables_.clear();
@@ -130,24 +147,25 @@ private:
         auto tok = x->buffer(5, tokens.size() * sizeof(int));
         fpga::XrtKernel::upload(tok, tokens.data(), tokens.size() * sizeof(int));
         const size_t out_bytes = out[0].size() * sizeof(FVec);
-        xrt::bo ob[2] = {x->buffer(30, out_bytes), x->buffer(31, out_bytes)};
+        constexpr int a_out = 22 + 2 * kCh;
+        std::vector<xrt::bo> ob;
+        for (int i = 0; i < k::TOK_PAR; ++i) ob.push_back(x->buffer(a_out + i, out_bytes));
         xrt::run run(x->kernel());
         run.set_arg(0, static_cast<int>(tokens.size()));
         run.set_arg(1, static_cast<int>(hash_->pad_id()));
         for (int i = 0; i < 3; ++i) run.set_arg(2 + i, hash_->mult(i));
         run.set_arg(5, tok);
         for (int h = 0; h < k::TOTAL_HEADS; ++h) run.set_arg(6 + h, tables_[h]);
-        for (int h = 0; h < kCh; ++h) run.set_arg(22 + h, weight_bo_[h]);
-        run.set_arg(30, ob[0]);
-        run.set_arg(31, ob[1]);
+        for (int h = 0; h < 2 * kCh; ++h) run.set_arg(22 + h, weight_bo_[h]);
+        for (int i = 0; i < k::TOK_PAR; ++i) run.set_arg(a_out + i, ob[i]);
         run.start();
         run.wait();
-        for (int i = 0; i < 2; ++i) fpga::XrtKernel::download(ob[i], out[i].data(), out_bytes);
+        for (int i = 0; i < k::TOK_PAR; ++i) fpga::XrtKernel::download(ob[i], out[i].data(), out_bytes);
     }
 
     std::shared_ptr<MultXorHash> hash_;
     std::shared_ptr<GatherProject> proj_;
-    std::vector<int16_t> weights_[kCh];
+    std::vector<int16_t> weights_[kCh], weights_b_[kCh];
     std::vector<xrt::bo> tables_, weight_bo_;
     uint64_t version_ = ~0ull;
 };
