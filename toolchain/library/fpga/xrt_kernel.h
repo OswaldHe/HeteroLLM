@@ -106,7 +106,16 @@ inline double xosim_finish_ns(const std::string& dir) {
 /// directory is kept when HETEROLLM_KEEP_XOSIM is set.
 template <typename F, typename... Args>
 int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
-    if (!is_xo(bitstream)) return tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+    if (!is_xo(bitstream)) {
+        if (!bitstream.empty() || !std::getenv("HETEROLLM_CSIM_HOST_ONLY"))
+            return tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+        // Software simulation with HETEROLLM_CSIM_HOST_ONLY: the stage time is the
+        // wrapper's host work alone (warm), the kernel's simulation counts as zero.
+        const auto t0 = std::chrono::steady_clock::now();
+        const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+        SimClock::add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(), 0.0);
+        return ns;
+    }
     // Everything from here on (work-directory setup, simulation, log parsing,
     // cleanup) is cosim bookkeeping, replaced by the simulated kernel time.
     const auto t0 = std::chrono::steady_clock::now();

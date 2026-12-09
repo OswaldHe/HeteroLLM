@@ -118,6 +118,9 @@ struct Field {
     DType dtype;
     std::vector<size_t> shape;
     std::shared_ptr<DeviceBuffer> replicas[3];
+    /// A released small replica per location, reused by the next allocation of the
+    /// same size there (per-call data that moves between devices every forward).
+    std::shared_ptr<DeviceBuffer> spares[3];
 
     size_t numel() const {
         return shape.empty() ? 0 : std::accumulate(shape.begin(), shape.end(), size_t{1}, std::multiplies<size_t>());
@@ -173,11 +176,19 @@ public:
     /// DT.copy(src, dst): replicate the data, keeping the source copy.
     void copy(Location src, Location dst, const std::string& tag = "") { transfer_(src, dst, tag); }
 
-    /// Drop the copy on `l` (frees its device memory).
+    /// Drop the copy on `l`. Large buffers are freed; buffers up to kSpareBytes
+    /// stay allocated as the location's spare, so data that moves between devices
+    /// on every call (queries, ids) does not allocate (on the board: XRT p2p
+    /// buffers registered with the GPU) per call.
     void release(Location l) {
         residency_ &= static_cast<uint8_t>(~loc_bit(l));
-        for (auto& f : fields_) f.replicas[static_cast<size_t>(l)].reset();
+        for (auto& f : fields_) {
+            auto& r = f.replicas[static_cast<size_t>(l)];
+            if (r && r->bytes() <= kSpareBytes) f.spares[static_cast<size_t>(l)] = std::move(r);
+            r.reset();
+        }
     }
+    static constexpr size_t kSpareBytes = size_t(16) << 20;
 
     /// Make the data resident on exactly the locations in `want`, copying from
     /// an existing replica where needed (used when the runtime switches plans).
@@ -229,7 +240,7 @@ public:
 
 protected:
     size_t add_field(const std::string& name, DType dtype) {
-        fields_.push_back(Field{name, dtype, {}, {}});
+        fields_.push_back(Field{name, dtype, {}, {}, {}});
         return fields_.size() - 1;
     }
 
@@ -240,8 +251,15 @@ protected:
             throw LocationError(type_name() + " must be bound to a location before it is resized");
         f.shape = shape;
         auto& rep = f.replicas[static_cast<size_t>(home_)];
-        if (!rep || rep->bytes() != f.bytes())
-            rep = f.bytes() ? UnifiedRuntime::get().handler(home_).allocate(f.bytes()) : nullptr;
+        if (!rep || rep->bytes() != f.bytes()) rep = f.bytes() ? acquire_(f, home_) : nullptr;
+    }
+
+    /// A buffer of f.bytes() on l: the location's spare if it has that size, else a new one.
+    std::shared_ptr<DeviceBuffer> acquire_(Field& f, Location l) {
+        auto& spare = f.spares[static_cast<size_t>(l)];
+        if (spare && spare->bytes() == f.bytes()) return std::move(spare);
+        spare.reset();
+        return UnifiedRuntime::get().handler(l).allocate(f.bytes());
     }
 
     void* field_ptr_(size_t i, Location l) const {
@@ -279,7 +297,7 @@ private:
         for (auto& f : fields_) {
             auto& d = f.replicas[static_cast<size_t>(dst)];
             if (!f.bytes()) { d.reset(); continue; }
-            if (!d || d->bytes() != f.bytes()) d = rt.handler(dst).allocate(f.bytes());
+            if (!d || d->bytes() != f.bytes()) d = acquire_(f, dst);
             rt.transfer(*f.replicas[static_cast<size_t>(src)], *d, f.bytes(), tag);
         }
         residency_ |= loc_bit(dst);
