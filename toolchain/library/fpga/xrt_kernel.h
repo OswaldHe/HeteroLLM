@@ -106,12 +106,14 @@ inline double xosim_finish_ns(const std::string& dir) {
 template <typename F, typename... Args>
 int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     if (!is_xo(bitstream)) return tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+    const auto t_entry = std::chrono::steady_clock::now();
     static int run = 0;
     const auto dir = std::filesystem::temp_directory_path() /
                      ("hl_xosim_" + std::to_string(::getpid()) + "_" + std::to_string(run++));
     gflags::SetCommandLineOption("xosim_work_dir", dir.c_str());
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
+    const auto t_sim = std::chrono::steady_clock::now();
     const double sim_ns = xosim_finish_ns(dir.string());
     if (!std::getenv("HETEROLLM_KEEP_XOSIM")) {
         std::error_code ec;
@@ -119,6 +121,13 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     }
     // Everything above (simulation, log parsing, cleanup) is replaced by the simulated time.
     const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    if (std::getenv("HETEROLLM_COSIM_VERBOSE")) {
+        using us = std::chrono::duration<double, std::micro>;
+        std::fprintf(stderr, "timed_invoke: entry->t0 %.1f us, simulation %.1f us, parse+cleanup %.1f us, simulated %.3f us\n",
+                     us(t0 - t_entry).count(), us(t_sim - t0).count(), wall - us(t_sim - t0).count(), sim_ns * 1e-3);
+        std::fprintf(stderr, "timed_invoke: steady entry %.1f exit %.1f\n", us(t_entry.time_since_epoch()).count(),
+                     us(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
     if (sim_ns >= 0) SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
     else std::fprintf(stderr, "timed_invoke: no simulated finish time under %s; stage time is wall time\n", dir.c_str());
     return ns;

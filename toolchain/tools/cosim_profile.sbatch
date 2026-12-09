@@ -27,16 +27,17 @@ WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hl
 git -C "$ROOT" worktree add --detach "$WT" HEAD
 cd "$WT/toolchain" && make -j8 TAPA=1 python PYTHON=$PY >/dev/null || { echo "BUILD FAILED"; exit 1; }
 FUSED="map:prepare_mem=host,compute_rel+retrieval=df,apply_mem=host"
-run() {  # workload, pipeline, xo, params, sweep, [plan]
+run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
   local xo=$K/$3 plan=${6:-$FUSED}
+  [ -n "$SWEEP" ] && set -- "$1" "$2" "$3" "$4" "$SWEEP" "${@:6}"  # SWEEP=seq_len=4096 overrides the sizes
   [ -f "$xo" ] || { echo "SKIP $1: no $xo"; return; }
   echo "=== $1 ($(date))"
   $PY tools/profile_pipeline.py --pipeline "$2" --param "$4" --devices "dense=emulated,df=tapa,bitstream=$xo" \
-      --plans "$plan" --sweep "$5" --repeat 1 --memory-repeat 1 --out "$OUT/$1.u55c_cosim.json" || echo "FAILED: $1"
+      --plans "$plan" --sweep "$5" --repeat 1 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
 }
 for W in $WORKLOADS; do
   case $W in
-    dsa)            run dsa dsa dsa_indexer/dsa.xo d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048,indexer=fpga seq_len=2048,4096,8192 ;;
+    dsa)            run dsa dsa dsa_indexer/dsa_hl.xo d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,indexer=fpga seq_len=4096,8192,16384 "" --env batch=1 ;;
     lserve)         run lserve lserve lserve/lserve_bound_top.xo head_dim=128,page_size=16,top_k=64,indexer=fpga seq_len=4096,8192,16384 ;;
     lserve_maxdot)  run lserve_maxdot lserve lserve/lserve-long.xo head_dim=128,top_k=64,variant=maxdot,indexer=fpga seq_len=4096,8192,16384 ;;
     seer_topk)      run seer_topk seer_topk seerattention/seer-topk.xo head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fpga seq_len=16384,65536,131072 ;;
