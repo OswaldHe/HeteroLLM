@@ -79,8 +79,24 @@ void dsa_read_q(tapa::async_mmap<dsa_line>& q_mem, tapa::ostreams<dsa_line, DSA_
     }
 }
 
-void dsa_read_w(tapa::async_mmap<dsa_wline>& w_mem, tapa::ostream<dsa_wline>& w_out) {
-    dsa_read<dsa_wline>(DSA_HEADS / 16, w_mem, w_out);
+// Head weights (DSA_HEADS / 16 lines), to every PE's head sum.
+void dsa_read_w(tapa::async_mmap<dsa_wline>& w_mem, tapa::ostreams<dsa_wline, DSA_KCH>& w_out) {
+    for (int i_req = 0, i_resp = 0; i_resp < DSA_HEADS / 16;) {
+#pragma HLS pipeline II=1
+        if ((i_req < DSA_HEADS / 16) & !w_mem.read_addr.full()) {
+            w_mem.read_addr.try_write(i_req);
+            ++i_req;
+        }
+        if (!w_mem.read_data.empty()) {
+            dsa_wline line;
+            w_mem.read_data.try_read(line);
+            for (int c = 0; c < DSA_KCH; ++c) {
+#pragma HLS unroll
+                w_out[c].write(line);
+            }
+            ++i_resp;
+        }
+    }
 }
 
 void dsa_read_keys(const int L_pad, tapa::async_mmap<dsa_line>& key_mem, tapa::ostream<dsa_line>& out) {
@@ -125,9 +141,13 @@ void dsa_pe(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<dsa_li
     }
 }
 
-// Tokens in id order (round robin over the PEs); head sum in head order.
-void dsa_score(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istreams<dsa_dots, DSA_KCH>& dots_in,
-               tapa::ostream<float>& score_out) {
+// One per PE, next to it: the weighted head sum of each of its keys in head
+// order (the functional definition's float order), one key every DSA_STEPS
+// cycles, so the floating-point units are shared over those cycles. Only a
+// float per key leaves the PE (64 x 40-bit dot vectors from all 4 PEs into one
+// task did not route).
+void dsa_head_sum(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istream<dsa_dots>& dots_in,
+                  tapa::ostream<float>& score_out) {
     float w[DSA_HEADS];
 #pragma HLS array_partition variable=w complete
     for (int i = 0; i < DSA_HEADS / 16; ++i) {
@@ -138,9 +158,10 @@ void dsa_score(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istreams<d
             w[i * 16 + j] = line[j];
         }
     }
-    for (int t = 0; t < L_pad; ++t) {
-#pragma HLS pipeline II=1
-        const dsa_dots d = dots_in[t % DSA_KCH].read();
+    const int n_keys = L_pad / DSA_KCH;
+    for (int n = 0; n < n_keys; ++n) {
+#pragma HLS pipeline II=8
+        const dsa_dots d = dots_in.read();
         float total = 0.0f;
         for (int h = 0; h < DSA_HEADS; ++h) {
 #pragma HLS unroll
@@ -148,6 +169,19 @@ void dsa_score(const int L_pad, tapa::istream<dsa_wline>& w_in, tapa::istreams<d
             total = total + w[h] * float(v.to_int64());
         }
         score_out.write(total);
+    }
+}
+
+// Scores in token order: token 4 i + c comes from PE c.
+void dsa_score(const int L_pad, tapa::istreams<float, DSA_KCH>& part_in, tapa::ostream<float>& score_out) {
+    for (int t = 0; t < L_pad; ++t) {
+#pragma HLS pipeline II=1
+        float v = 0.0f;
+        for (int c = 0; c < DSA_KCH; ++c) {
+#pragma HLS unroll
+            if (c == (t & (DSA_KCH - 1))) v = part_in[c].read();
+        }
+        score_out.write(v);
     }
 }
 
@@ -290,9 +324,10 @@ void dsa_write_ids(tapa::async_mmap<dsa_ids>& id_mem, tapa::istream<dsa_ids>& id
 void dsa_indexer_top(const int L, const int L_pad, tapa::mmap<dsa_line> q_mem, tapa::mmap<dsa_wline> w_mem,
                      tapa::mmaps<dsa_line, DSA_KCH> key_mem, tapa::mmap<dsa_ids> topk_id_mem) {
     tapa::streams<dsa_line, DSA_KCH> q_fifo("q_fifo");
-    tapa::stream<dsa_wline> w_fifo("w_fifo");
+    tapa::streams<dsa_wline, DSA_KCH> w_fifo("w_fifo");
     tapa::streams<dsa_line, DSA_KCH, 16> key_fifo("key_fifo");
-    tapa::streams<dsa_dots, DSA_KCH, 4> dots_fifo("dots_fifo");
+    tapa::streams<dsa_dots, DSA_KCH, 2> dots_fifo("dots_fifo");
+    tapa::streams<float, DSA_KCH, 16> part_fifo("part_fifo");
     tapa::stream<float, 64> score_fifo("score_fifo");
     tapa::stream<dsa_ids> ids_fifo("ids_fifo");
     tapa::task()
@@ -300,7 +335,8 @@ void dsa_indexer_top(const int L, const int L_pad, tapa::mmap<dsa_line> q_mem, t
         .invoke<tapa::join>(dsa_read_w, w_mem, w_fifo)
         .invoke<tapa::join, DSA_KCH>(dsa_read_keys, L_pad, key_mem, key_fifo)
         .invoke<tapa::join, DSA_KCH>(dsa_pe, L_pad, q_fifo, key_fifo, dots_fifo)
-        .invoke<tapa::join>(dsa_score, L_pad, w_fifo, dots_fifo, score_fifo)
+        .invoke<tapa::join, DSA_KCH>(dsa_head_sum, L_pad, w_fifo, dots_fifo, part_fifo)
+        .invoke<tapa::join>(dsa_score, L_pad, part_fifo, score_fifo)
         .invoke<tapa::join>(dsa_topk, L, L_pad, score_fifo, ids_fifo)
         .invoke<tapa::join>(dsa_write_ids, topk_id_mem, ids_fifo);
 }
