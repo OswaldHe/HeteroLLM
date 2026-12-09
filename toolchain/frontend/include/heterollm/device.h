@@ -45,6 +45,10 @@ public:
     virtual void write_from_host(const void* src, size_t n) { std::memcpy(data(), src, n); }
     /// Direct device-to-device path (e.g. GPU<->FPGA P2P); false = not available.
     virtual bool copy_to_peer(DeviceBuffer& /*dst*/, size_t /*n*/) { return false; }
+    /// Address of this buffer in the dense unit's (GPU's) address space when it
+    /// lives in another device's memory exposed for peer-to-peer access (an FPGA
+    /// P2P buffer registered with the GPU); nullptr otherwise.
+    virtual void* peer_ptr() { return nullptr; }
 
 private:
     Location loc_;
@@ -147,6 +151,10 @@ public:
     std::string name() const override { return "host"; }
     void transfer(DeviceBuffer& src, DeviceBuffer& dst, size_t bytes) override {
         if (!bytes) return;
+        // Device to device (e.g. GPU <-> FPGA P2P) before any path through host memory.
+        if (src.location() != Location::HOST && dst.location() != Location::HOST && src.location() != dst.location() &&
+            src.copy_to_peer(dst, bytes))
+            return;
         if (src.host_accessible() && dst.host_accessible()) std::memcpy(dst.data(), src.data(), bytes);
         else if (dst.host_accessible()) src.read_to_host(dst.data(), bytes);
         else if (src.host_accessible()) dst.write_from_host(src.data(), bytes);

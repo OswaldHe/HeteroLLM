@@ -15,6 +15,9 @@ namespace hip {
 bool available() { return false; }
 void install(int) { throw NotImplementedError("HeteroLLM was built without HIP support (make HIP=1)"); }
 std::string pci_bus_id(int) { return ""; }
+void* register_peer(void*, size_t) { return nullptr; }
+void unregister_peer(void*) {}
+void copy_peer(void*, const void*, size_t) { throw NotImplementedError("HeteroLLM was built without HIP support"); }
 }  // namespace hip
 #endif
 
@@ -35,6 +38,11 @@ public:
     std::string name() const override { return name_; }
     bool emulated() const override { return false; }
     std::shared_ptr<DeviceBuffer> allocate(size_t bytes) override {
+#ifdef HETEROLLM_WITH_TAPA
+        const std::string& bit = bitstream_ref();
+        if (bit.size() > 7 && bit.compare(bit.size() - 7, 7, ".xclbin") == 0)
+            if (auto b = make_p2p_buffer(bit, bytes)) return b;
+#endif
         return std::make_shared<HostBuffer>(Location::DF, bytes);
     }
 

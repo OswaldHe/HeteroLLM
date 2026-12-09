@@ -123,6 +123,9 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     return ns;
 }
 
+/// The XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0) with `xclbin` loaded.
+xrt::device& loaded_device(const std::string& xclbin);
+
 class XrtKernel {
 public:
     /// Device (HETEROLLM_XRT_DEVICE, default 0) and kernel, programmed once per (xclbin, kernel).

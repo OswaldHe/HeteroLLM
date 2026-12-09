@@ -40,6 +40,10 @@ public:
             check(hipMemcpy(d->ptr_, ptr_, n, hipMemcpyDeviceToDevice), "D2D");
             return true;
         }
+        if (void* peer = dst.peer_ptr()) {  // GPU -> FPGA HBM, peer to peer
+            check(hipMemcpy(peer, ptr_, n, hipMemcpyDeviceToDevice), "P2P write");
+            return true;
+        }
         return false;
     }
 
@@ -77,6 +81,26 @@ bool available() {
 }
 
 void install(int device) { UnifiedRuntime::get().set_handler(std::make_shared<HipHandler>(device)); }
+
+void* register_peer(void* mapped, size_t bytes) {
+    if (hipHostRegister(mapped, bytes, hipHostRegisterMapped | hipHostRegisterIoMemory) != hipSuccess) {
+        (void)hipGetLastError();
+        return nullptr;
+    }
+    void* dev = nullptr;
+    if (hipHostGetDevicePointer(&dev, mapped, 0) != hipSuccess) {
+        (void)hipHostUnregister(mapped);
+        (void)hipGetLastError();
+        return nullptr;
+    }
+    return dev;
+}
+
+void unregister_peer(void* mapped) { (void)hipHostUnregister(mapped); }
+
+void copy_peer(void* dst, const void* src, size_t bytes) {
+    check(hipMemcpy(dst, src, bytes, hipMemcpyDeviceToDevice), "P2P copy");
+}
 
 std::string pci_bus_id(int device) {
     char id[64] = {};

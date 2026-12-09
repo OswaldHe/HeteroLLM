@@ -12,21 +12,21 @@
 set -o pipefail
 ROOT=$(pwd)
 source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1
-export PATH=$HOME/miniconda3/envs/ipsearch/bin:$PATH
-PY=python
+PY=$HOME/miniconda3/bin/python
 DSA_XCLBIN=$ROOT/kernels/dsa_indexer/indexer_kernel.xclbin
 BM25_MANUAL_XCLBIN=$ROOT/kernels/bm25/indexer_bm25.xclbin
 BM25_PRE_XCLBIN=$ROOT/kernels/bm25/bm25_pre_top.xclbin
 # Prebuilt bitstreams whose kernel signature matches the current sources (xclbinutil --info);
 # lserve_bound_top / seer_threshold_top come from tools/fpga_flow.sbatch.
-ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram_v3_2ch.xclbin
+ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram.xclbin
 MOE_XCLBIN=$ROOT/kernels/moe/moe_v1.xclbin
 declare -A BITS=(
   [HETEROLLM_LSERVE_LONG_BITSTREAM]=$ROOT/kernels/lserve/indexer_lserve_long_v2.xclbin
   [HETEROLLM_LSERVE_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound_top.xclbin
   [HETEROLLM_SEER_TOPK_BITSTREAM]=$ROOT/kernels/seerattention/indexer_seer_token_budget.xclbin
   [HETEROLLM_SEER_THRESHOLD_BITSTREAM]=$ROOT/kernels/seerattention/seer_threshold_top.xclbin
-  [HETEROLLM_ENGRAM_BITSTREAM]=$ENGRAM_XCLBIN
+  [HETEROLLM_ENGRAM_BITSTREAM]=$ROOT/kernels/deepseek_engram/engram.xclbin
+  [HETEROLLM_HMT_BITSTREAM]=$ROOT/kernels/hmt/hmt.xclbin
   [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
 )
 OUT=$ROOT/toolchain/python/heterollm/profiles/measured
@@ -34,9 +34,16 @@ set -x
 hostname; date
 /opt/public/util/xrt_device_info 2>/dev/null || xbutil examine 2>/dev/null | head -30
 rocm-smi --showproductname | grep -i series
-cd "$ROOT/toolchain"
-make -j16 HIP=1 TAPA=1 build-hip-tapa/heterollm_tests PYTHON=$PY
-make -j16 HIP=1 TAPA=1 python PYTHON=$PY
+# Build from a snapshot of HEAD (edits while the job waits in the queue cannot break it).
+WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hlonboard.$SLURM_JOB_ID
+git -C "$ROOT" worktree add --detach "$WT" HEAD
+cd "$WT/toolchain"
+make -j8 HIP=1 TAPA=1 build-hip-tapa/heterollm_tests PYTHON=$PY
+make -j8 HIP=1 TAPA=1 python PYTHON=$PY
+
+# 0. GPU <-> FPGA P2P: exact in both directions, measured bandwidth per size.
+HETEROLLM_P2P_XCLBIN=$DSA_XCLBIN HETEROLLM_P2P_PROFILE=$OUT/p2p.mi210_u55c.json \
+    timeout 20m ./build-hip-tapa/heterollm_tests -tc="hw: GPU<->FPGA P2P*" --duration=true || echo "FAILED or TIMED OUT: P2P"
 
 # 1. Native kernels on the board vs functional definitions.
 export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MANUAL_XCLBIN
@@ -44,7 +51,7 @@ export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MAN
 for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
 # One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
 for TC in "hw: HIP*" "hw: native HIP*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" \
-          "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*"; do
+          "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*"; do
   echo "=== $TC"
   timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
 done
@@ -92,3 +99,4 @@ $PY tools/profile_pipeline.py --pipeline moe --param $P,indexer=fpga \
     --plans "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df" \
     --sweep $TOK --out $OUT/moe.mi210_u55c.json || true
 date
+git -C "$ROOT" worktree remove --force "$WT"

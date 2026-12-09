@@ -11,9 +11,11 @@
 #ifndef HETEROLLM_RUNTIME_DEVICES_H_
 #define HETEROLLM_RUNTIME_DEVICES_H_
 
+#include <memory>
 #include <string>
 
 namespace heterollm {
+class DeviceBuffer;
 namespace hip {
 /// True if built with HIP and a GPU is visible.
 bool available();
@@ -21,6 +23,13 @@ bool available();
 void install(int device = 0);
 /// PCI address of GPU `device` ("0000:c1:00.0"), for power telemetry; "" without HIP.
 std::string pci_bus_id(int device = 0);
+/// Make host-mapped device memory of another PCIe device (an FPGA P2P buffer)
+/// addressable by the GPU (hipHostRegister with IoMemory); returns the GPU
+/// address, or nullptr when peer-to-peer access is not possible (or without HIP).
+void* register_peer(void* mapped, size_t bytes);
+void unregister_peer(void* mapped);
+/// Device-to-device copy on the GPU's DMA engines (GPU and registered peer addresses).
+void copy_peer(void* dst, const void* src, size_t bytes);
 }  // namespace hip
 
 namespace tapa_df {
@@ -34,6 +43,11 @@ const std::string& bitstream();
 /// PCI address of the XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0),
 /// for power telemetry; "" without XRT or without a board.
 std::string pci_bdf();
+/// DF buffer for a deployment bitstream: an XRT P2P buffer in FPGA HBM, registered
+/// with the GPU when one is installed (HETEROLLM_P2P=0 disables; buffers above
+/// HETEROLLM_P2P_MAX_MB, default 256, and failures fall back to host staging).
+/// Defined in library/fpga/xrt_p2p.cpp (TAPA=1).
+std::shared_ptr<DeviceBuffer> make_p2p_buffer(const std::string& xclbin, size_t bytes);
 }  // namespace tapa_df
 }  // namespace heterollm
 

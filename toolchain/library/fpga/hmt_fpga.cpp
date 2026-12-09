@@ -20,6 +20,7 @@ namespace hmt_kernel {
 #include "../recurrent.h"
 #include "heterollm/runtime/devices.h"
 #include "xrt_kernel.h"
+#include "xrt_p2p.h"
 
 namespace heterollm {
 namespace lib {
@@ -54,11 +55,16 @@ protected:
             mem_bo_.clear();
         }
         std::vector<Line> qv(k::HMT_DK / 16), out(k::HMT_D_MODEL / 16);
-        std::memcpy(qv.data(), q.data(here()), k::HMT_DK * sizeof(float));
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
+            r.resize({static_cast<size_t>(k::HMT_D_MODEL)});
+            auto* q_p2p = fpga::as_p2p(q.field(0).replicas[static_cast<size_t>(Location::DF)].get());
+            auto* r_p2p = fpga::as_p2p(r.field(0).replicas[static_cast<size_t>(Location::DF)].get());
+            if (q_p2p && r_p2p && run_xrt_zero_copy(bit, static_cast<int>(N), *q_p2p, *r_p2p)) return;
+            std::memcpy(qv.data(), q.data(here()), k::HMT_DK * sizeof(float));
             run_xrt(bit, static_cast<int>(N), qv, out);
         } else {
+            std::memcpy(qv.data(), q.data(here()), k::HMT_DK * sizeof(float));
             fpga::timed_invoke(k::hmt_recall_top, bit, static_cast<int>(N), tapa::read_only_mmap<Line>(qv),
                                tapa::read_only_mmaps<Line, k::HMT_KCH>(key_ch_), tapa::read_only_mmaps<Line, k::HMT_MCH>(mem_ch_),
                                tapa::write_only_mmap<Line>(out));
@@ -79,18 +85,43 @@ private:
         }
     }
 
-    void run_xrt(const std::string& bit, int N, const std::vector<Line>& qv, std::vector<Line>& out) {
-        auto x = fpga::XrtKernel::get(bit, "hmt_recall_top");
+    void upload_resident(fpga::XrtKernel& x) {
         if (key_bo_.empty())
             for (int c = 0; c < k::HMT_KCH; ++c) {
-                key_bo_.push_back(x->buffer(2 + c, key_ch_[c].size() * sizeof(Line)));
+                key_bo_.push_back(x.buffer(2 + c, key_ch_[c].size() * sizeof(Line)));
                 fpga::XrtKernel::upload(key_bo_.back(), key_ch_[c].data(), key_ch_[c].size() * sizeof(Line));
             }
         if (mem_bo_.empty())
             for (int c = 0; c < k::HMT_MCH; ++c) {
-                mem_bo_.push_back(x->buffer(2 + k::HMT_KCH + c, mem_ch_[c].size() * sizeof(Line)));
+                mem_bo_.push_back(x.buffer(2 + k::HMT_KCH + c, mem_ch_[c].size() * sizeof(Line)));
                 fpga::XrtKernel::upload(mem_bo_.back(), mem_ch_[c].data(), mem_ch_[c].size() * sizeof(Line));
             }
+    }
+
+    /// The query and the recalled vector stay in their P2P DF buffers: the GPU wrote the
+    /// query there and reads the result from there; the kernel uses them in place.
+    /// False if the bitstream's q/out ports cannot reach those buffers' bank.
+    bool run_xrt_zero_copy(const std::string& bit, int N, fpga::XrtP2PBuffer& q, fpga::XrtP2PBuffer& r) {
+        auto x = fpga::XrtKernel::get(bit, "hmt_recall_top");
+        upload_resident(*x);
+        try {
+            xrt::run run(x->kernel());
+            run.set_arg(0, N);
+            run.set_arg(1, q.bo());
+            for (int c = 0; c < k::HMT_KCH; ++c) run.set_arg(2 + c, key_bo_[c]);
+            for (int c = 0; c < k::HMT_MCH; ++c) run.set_arg(2 + k::HMT_KCH + c, mem_bo_[c]);
+            run.set_arg(2 + k::HMT_KCH + k::HMT_MCH, r.bo());
+            run.start();
+            run.wait();
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    void run_xrt(const std::string& bit, int N, const std::vector<Line>& qv, std::vector<Line>& out) {
+        auto x = fpga::XrtKernel::get(bit, "hmt_recall_top");
+        upload_resident(*x);
         auto qb = x->buffer(1, qv.size() * sizeof(Line));
         fpga::XrtKernel::upload(qb, qv.data(), qv.size() * sizeof(Line));
         auto ob = x->buffer(2 + k::HMT_KCH + k::HMT_MCH, out.size() * sizeof(Line));
