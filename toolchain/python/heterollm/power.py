@@ -145,9 +145,15 @@ class PowerMeter:
             t.join()
         return n, elapsed, {loc: statistics.fmean(v) for loc, v in samples.items() if v}
 
-    def idle(self, seconds: float = 2.0) -> Dict[str, float]:
-        """Average power with nothing running."""
-        return self._sample(seconds, None)[2]
+    def idle(self, seconds: float = 2.0, windows: int = 3) -> Dict[str, float]:
+        """Settled power with nothing running: the lowest average over `windows`
+        consecutive windows of `seconds` (a device that just ran a workload keeps
+        high clocks and fans for a while, and reads high at first)."""
+        best: Dict[str, float] = {}
+        for _ in range(max(1, windows)):
+            for loc, w in self._sample(seconds, None)[2].items():
+                best[loc] = min(w, best.get(loc, w))
+        return best
 
     def measure(self, work: Callable[[], None], seconds: float) -> Tuple[int, float, Dict[str, float]]:
         """Run `work` back to back for at least `seconds`: (calls, elapsed s, average W per location)."""

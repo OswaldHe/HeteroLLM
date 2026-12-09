@@ -44,6 +44,10 @@ cd "$WT/toolchain"
 make -j8 HIP=1 TAPA=1 build-hip-tapa/heterollm_tests PYTHON=$PY
 make -j8 HIP=1 TAPA=1 python PYTHON=$PY
 
+# Settled idle power of both devices (energy model of every GPU-FPGA plan).
+$PY tools/measure_idle.py --devices dense=hip,df=tapa,bitstream=$DSA_XCLBIN --out $OUT/idle.mi210_u55c.json \
+    || echo "FAILED: idle power"
+
 # 0. GPU <-> FPGA P2P: exact in both directions, measured bandwidth per size.
 HETEROLLM_P2P_XCLBIN=$DSA_XCLBIN HETEROLLM_P2P_PROFILE=$OUT/p2p.mi210_u55c.json \
     timeout 20m ./build-hip-tapa/heterollm_tests -tc="hw: GPU<->FPGA P2P*" --duration=true || echo "FAILED or TIMED OUT: P2P"

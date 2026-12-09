@@ -57,6 +57,30 @@ WORKLOADS = {
 }
 
 
+# Manual GPU-FPGA deployment (the paper's comparison point): the same pipeline with the
+# manual kernel in the fused stage on DF, profiled under these names. DSA's manual kernel
+# only supports 16 index heads, so it has no counterpart at 64.
+MANUAL = {"lserve": "lserve_maxdot", "seer_topk": "seer_topk_manual", "seer_threshold": "seer_threshold_manual",
+          "bm25_rag": "bm25_manual"}
+
+
+def manual_estimate(graph, system, counts, files, scope, env):
+    """Best plan with the fused stage on DF, costed with the manual kernel's profile (None if unprofiled)."""
+    profiles = load_profiles(files)
+    if not any(loc == "df" for (_, loc) in profiles.data):
+        return None
+    ex = Explorer(graph, system, counts, profiles, scope=scope)
+    cm = ex.cost_model(env)
+    best = None
+    for plan in graph.enumerate_plans():
+        if not all(loc == ("df" if "+" in s else "dense") for s, loc in plan["stages"].items()):
+            continue
+        est = cm.evaluate(plan)
+        if est.feasible and (best is None or est.total_s < best.total_s):
+            best = est
+    return best
+
+
 def load_profiles(files):
     db = ProfileDB()
     for f in files:
@@ -69,6 +93,12 @@ def load_profiles(files):
             for env, sec in pts:
                 db.add(stage, loc, env, sec)
         db.power.extend(part.power)
+    for sysname in ("mi210_u55c", "mi210"):  # settled idle power (tools/measure_idle.py), board run first
+        path = os.path.join(MEASURED, f"idle.{sysname}.json")
+        if os.path.exists(path):
+            with open(path) as fh:
+                idle = json.load(fh)["idle_w"]
+            db.set_idle({**idle, **getattr(db, "idle_w", {})})
     return db
 
 
@@ -84,8 +114,8 @@ def main():
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     cache = os.path.join(os.path.expanduser("~"), ".cache", "heterollm", "counts")
-    lines = ["| workload | size | deployed mapping | latency | energy | speedup vs GPU | energy reduction | source |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines = ["| workload | size | deployed mapping | latency | energy | speedup vs GPU | energy reduction | vs manual | source |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for name, (pipe, params, key, sizes, samples, scope, files) in WORKLOADS.items():
         if args.only and name not in args.only.split(","):
             continue
@@ -102,9 +132,14 @@ def main():
                 else it.best_implemented
             gpu = ex.cost_model(env).evaluate(graph.uniform_plan("dense"))
             src = "measured" if it.status == "converged" or best is it.best_implemented else "projected"
+            man = None
+            if name in MANUAL:
+                gpu_file = files[0].split(".")[0]
+                man = manual_estimate(graph, system, counts, _files(MANUAL[name], gpu=gpu_file), scope, env)
+            vs_man = f"{man.total_s / best.total_s:.2f}x" if man else "-"
             lines.append(f"| {name} | {key}={size} | {mapping(best.plan, graph)} | {best.total_s * 1e3:.3f} ms | "
                          f"{best.energy_j * 1e3:.1f} mJ | {gpu.total_s / best.total_s:.2f}x | "
-                         f"{gpu.energy_j / best.energy_j if best.energy_j else float('nan'):.2f}x | {src} |")
+                         f"{gpu.energy_j / best.energy_j if best.energy_j else float('nan'):.2f}x | {vs_man} | {src} |")
             print(lines[-1], flush=True)
     text = "\n".join(lines) + "\n"
     if args.out:

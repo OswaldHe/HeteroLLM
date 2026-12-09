@@ -46,6 +46,11 @@ class ProfileDB:
         db.power = list(data.get("energy", []))
         return db
 
+    def set_idle(self, idle_w: Mapping[str, float]):
+        """Settled idle power per location (tools/measure_idle.py), used in place of the
+        idle readings taken at the start of each profiling run."""
+        self.idle_w = dict(idle_w)
+
     def measured_power(self) -> Dict[str, Tuple[float, float]]:
         """location -> (active W, idle W). With busy fraction f of a run, average power is
         idle + f (active - idle); runs with f < 5 % say too little about the active power."""
@@ -53,6 +58,7 @@ class ProfileDB:
         for loc in sorted({l for r in self.power for l in r.get("power_w", {})}):
             idle = [r["idle_w"][loc] for r in self.power if loc in r.get("idle_w", {})]
             p_idle = statistics.median(idle) if idle else 0.0
+            p_idle = getattr(self, "idle_w", {}).get(loc, p_idle)
             act = []
             for r in self.power:
                 f = r.get("busy_s", {}).get(loc, 0.0) / r["forward_s"] if r.get("forward_s") else 0.0
