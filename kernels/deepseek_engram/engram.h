@@ -314,6 +314,10 @@ void kv_projection(
     ap_int<39> result_buf[TOK_PAR][16];
     #pragma HLS array_partition variable=result_buf complete dim=0
 
+    // partial[tok][row][col_partial]: TOK_PAR tokens, 4 rows, 32 column partials
+    ap_int<35> partial[TOK_PAR][4][32];
+    #pragma HLS array_partition variable=partial complete dim=0
+
     // -- Phase 2: TOK_PAR tokens per traversal of the weights --
     loop_t: for (int t = 0; t < L; t += TOK_PAR) {
         #pragma HLS loop_tripcount min=1 max=256
@@ -337,63 +341,45 @@ void kv_projection(
             }
         }
 
-        loop_rb: for (int rb = 0; rb < KV_PROJ_ROWS_DIV_16; rb++) {
-            #pragma HLS loop_tripcount min=320 max=320
+        // One pipelined loop over (row block rb, row group g, column pair c): the
+        // 4-iteration column loop of each row group alone would pay the full MAC
+        // pipeline depth every 4 cycles (HeteroLLM iteration 3, was ~36 cycles per group).
+        loop_rgc: for (int i = 0; i < KV_PROJ_ROWS_DIV_16 * 16; i++) {
+            #pragma HLS pipeline II=1
+            #pragma HLS dependence variable=weight_cache inter false
+            const int c = i & 3, g = (i >> 2) & 3, rb = i >> 4;
+            const int row0 = rb * 16 + g * 4;
+            const int base0 = (row0 * KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 + c * 2) * 4;
+            const int base1 = base0 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
+            const int base2 = base1 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
+            const int base3 = base2 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
 
-            for (int g = 0; g < 4; g++) {
-
-                // partial[tok][row][col_partial]: TOK_PAR tokens, 4 rows, 32 col-partials
-                ap_int<35> partial[TOK_PAR][4][32];
-                #pragma HLS array_partition variable=partial complete dim=0
-
-                for (int tok = 0; tok < TOK_PAR; tok++) {
+            for (int j = 0; j < 8; j++) {
+                #pragma HLS unroll
+                ap_uint<64> word0 = weight_cache[base0 + j];
+                ap_uint<64> word1 = weight_cache[base1 + j];
+                ap_uint<64> word2 = weight_cache[base2 + j];
+                ap_uint<64> word3 = weight_cache[base3 + j];
+                for (int k = 0; k < 4; k++) {
                     #pragma HLS unroll
-                    for (int l = 0; l < 4; l++) {
+                    ap_int<16> w0 = (ap_int<16>)word0(k * 16 + 15, k * 16);
+                    ap_int<16> w1 = (ap_int<16>)word1(k * 16 + 15, k * 16);
+                    ap_int<16> w2 = (ap_int<16>)word2(k * 16 + 15, k * 16);
+                    ap_int<16> w3 = (ap_int<16>)word3(k * 16 + 15, k * 16);
+                    const int emb_idx = c * 32 + j * 4 + k;
+                    for (int tok = 0; tok < TOK_PAR; tok++) {
                         #pragma HLS unroll
-                        for (int k = 0; k < 32; k++) {
-                            #pragma HLS unroll
-                            partial[tok][l][k] = 0;
-                        }
+                        const ap_int<16> e = embed_buf[tok][emb_idx];
+                        partial[tok][0][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][0][j * 4 + k]) + w0 * e;
+                        partial[tok][1][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][1][j * 4 + k]) + w1 * e;
+                        partial[tok][2][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][2][j * 4 + k]) + w2 * e;
+                        partial[tok][3][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][3][j * 4 + k]) + w3 * e;
                     }
                 }
+            }
 
-                const int row0 = rb * 16 + g * 4;
-
-                // c-loop: 8 iterations, II=1
-                // Process same URAM weights for BOTH tokens simultaneously
-                for (int c = 0; c < KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 / 2; c++) {
-                    #pragma HLS pipeline II=1
-
-                    const int base0 = (row0 * KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 + c * 2) * 4;
-                    const int base1 = base0 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
-                    const int base2 = base1 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
-                    const int base3 = base2 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
-
-                    for (int j = 0; j < 8; j++) {
-                        #pragma HLS unroll
-                        ap_uint<64> word0 = weight_cache[base0 + j];
-                        ap_uint<64> word1 = weight_cache[base1 + j];
-                        ap_uint<64> word2 = weight_cache[base2 + j];
-                        ap_uint<64> word3 = weight_cache[base3 + j];
-                        for (int k = 0; k < 4; k++) {
-                            #pragma HLS unroll
-                            ap_int<16> w0 = (ap_int<16>)word0(k * 16 + 15, k * 16);
-                            ap_int<16> w1 = (ap_int<16>)word1(k * 16 + 15, k * 16);
-                            ap_int<16> w2 = (ap_int<16>)word2(k * 16 + 15, k * 16);
-                            ap_int<16> w3 = (ap_int<16>)word3(k * 16 + 15, k * 16);
-                            const int emb_idx = c * 32 + j * 4 + k;
-                            for (int tok = 0; tok < TOK_PAR; tok++) {
-                                #pragma HLS unroll
-                                partial[tok][0][j * 4 + k] += w0 * embed_buf[tok][emb_idx];
-                                partial[tok][1][j * 4 + k] += w1 * embed_buf[tok][emb_idx];
-                                partial[tok][2][j * 4 + k] += w2 * embed_buf[tok][emb_idx];
-                                partial[tok][3][j * 4 + k] += w3 * embed_buf[tok][emb_idx];
-                            }
-                        }
-                    }
-                }
-
-                // Binary reduction for every token, all 4 rows
+            if (c == 3) {
+                // Binary reduction for every token, all 4 rows of the group
                 for (int tok = 0; tok < TOK_PAR; tok++) {
                     #pragma HLS unroll
                     for (int row = 0; row < 4; row++) {
@@ -425,20 +411,19 @@ void kv_projection(
                         result_buf[tok][g * 4 + row] = (ap_int<39>)(s4[0] + s4[1]);
                     }
                 }
-            }
-
-            // Chain reduction: single packed read+write for TOK_PAR tokens
-            {
-                vec32acc_t prev = prev_partial_fifo.read();
-                vec32acc_t out;
-                for (int tok = 0; tok < TOK_PAR; tok++) {
-                    #pragma HLS unroll
-                    for (int k = 0; k < 16; k++) {
+                if (g == 3) {
+                    // Chain reduction: single packed read+write for TOK_PAR tokens
+                    vec32acc_t prev = prev_partial_fifo.read();
+                    vec32acc_t out;
+                    for (int tok = 0; tok < TOK_PAR; tok++) {
                         #pragma HLS unroll
-                        out[tok * 16 + k] = (ap_int<42>)result_buf[tok][k] + prev[tok * 16 + k];
+                        for (int k = 0; k < 16; k++) {
+                            #pragma HLS unroll
+                            out[tok * 16 + k] = (ap_int<42>)result_buf[tok][k] + prev[tok * 16 + k];
+                        }
                     }
+                    next_partial_fifo.write(out);
                 }
-                next_partial_fifo.write(out);
             }
         }
     }
