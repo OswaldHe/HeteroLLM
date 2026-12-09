@@ -61,6 +61,33 @@ TEST_CASE("hw: HIP kernels of LServe and SeerAttention-R match the functional de
 }
 
 #ifdef HETEROLLM_WITH_TAPA
+TEST_CASE("hw: the U55C LServe-long kernel (variant=maxdot) matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_LSERVE_LONG_BITSTREAM");
+    runtime::Params p;
+    p.str = {{"variant", "maxdot"}};
+    auto& e = runtime::Registry::get().at("lserve");
+    Pipeline ref = e.make(p);
+    e.example_inputs(ref, {{"seq_len", 3000}}, 9, p);  // pads to 3200 keys over 5 channels
+    ref.read_memory();
+    ref.forward();
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Pipeline f = e.make(p);
+    e.example_inputs(f, {{"seq_len", 3000}}, 9, p);
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    f.apply_plan(f.insert_transfers(plan));
+    f.read_memory();
+    f.forward();
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+    CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
+}
+
 TEST_CASE("hw: the U55C LServe page-bound kernel matches the functional definition") {
     runtime::register_library();
     DeviceGuard guard;

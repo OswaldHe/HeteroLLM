@@ -61,10 +61,44 @@ protected:
 using PageTopK = TopKRetrieval<PageScore, BlockIds>;
 using BoundTopK = Fused<MinMaxScore, PageTopK>;
 
+// ---- variant=maxdot: the semantics of the manual-deployment kernel
+// (kernels/lserve/indexer_lserve_long.h): int16 keys, pages of 8 tokens,
+// page score = max over the page's tokens of the int16 q.k dot product. ----
+
+/// int16 keys (keys x index_scale, rounded): [L, D].
+class PageKeys : public MemoryIndex<int16_t> {
+public:
+    std::string type_name() const override { return "PageKeys"; }
+};
+
+class KeyQuantizer : public PrepareMem<KVCache, PageKeys> {
+public:
+    explicit KeyQuantizer(float scale) : scale_(scale) {}
+
+protected:
+    void run_ref_kernel(const KVCache& kv, PageKeys& k) override;
+
+private:
+    float scale_;
+};
+
+class PageMaxDot : public ComputeRel<PageKeys, AttnQuery, PageScore> {
+public:
+    static constexpr size_t kPage = 8;
+
+protected:
+    void run_ref_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) override;
+};
+
+using MaxDotTopK = Fused<PageMaxDot, PageTopK>;
+
 #ifdef HETEROLLM_WITH_TAPA
 /// Page bound + top-k on the U55C (kernels/lserve/lserve_bound.h).
 std::shared_ptr<BoundTopK> make_fpga_lserve(std::shared_ptr<MinMaxScore> score, std::shared_ptr<PageTopK> topk,
                                             size_t top_k);
+/// Max-dot pages + top-k on the U55C (kernels/lserve/indexer_lserve_long.h, manual deployment).
+std::shared_ptr<MaxDotTopK> make_fpga_lserve_maxdot(std::shared_ptr<PageMaxDot> score, std::shared_ptr<PageTopK> topk,
+                                                    size_t top_k);
 #endif
 
 void register_pipeline();

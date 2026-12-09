@@ -4,6 +4,7 @@
  */
 #include "sparse_attention.h"
 
+#include <climits>
 #include <cmath>
 
 namespace heterollm {
@@ -55,6 +56,37 @@ void MinMaxScore::run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, Page
     }
 }
 
+void KeyQuantizer::run_ref_kernel(const KVCache& kv, PageKeys& k) {
+    const size_t n = kv.length() * kv.head_dim();
+    k.resize({kv.length(), kv.head_dim()});
+    const float* x = kv.data(here());
+    int16_t* out = k.data(here());
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = quantize_int16(x[i] * scale_);
+    }
+}
+
+void PageMaxDot::run_ref_kernel(const PageKeys& k, const AttnQuery& q, PageScore& s) {
+    const size_t L = k.dim(0);
+    const size_t D = k.dim(1);
+    const size_t P = (L + kPage - 1) / kPage;
+    s.resize({P});
+    const int16_t* kk = k.data(here());
+    const int16_t* qv = q.field_data<int16_t>(1, here());
+    float* out = s.data(here());
+    for (size_t p = 0; p < P; ++p) {
+        int64_t best = INT64_MIN;
+        for (size_t t = p * kPage; t < std::min(L, (p + 1) * kPage); ++t) {
+            int64_t dot = 0;
+            for (size_t d = 0; d < D; ++d) {
+                dot += qv[d] * kk[t * D + d];
+            }
+            best = std::max(best, dot);
+        }
+        out[p] = static_cast<float>(best);
+    }
+}
+
 void register_pipeline() {
     runtime::PipelineEntry e;
     e.name = "lserve";
@@ -63,12 +95,28 @@ void register_pipeline() {
     e.make = [](const runtime::Params& p) {
         size_t page = static_cast<size_t>(p.geti("page_size", 16));
         size_t k = static_cast<size_t>(p.geti("top_k", 64));
-        auto prep = std::make_shared<PageIndexBuilder>(page, static_cast<float>(p.get("index_scale", 64.0)));
-        auto score = std::make_shared<MinMaxScore>();
+        const float scale = static_cast<float>(p.get("index_scale", 64.0));
         auto topk = std::make_shared<PageTopK>(k);
-        auto apply = std::make_shared<BlockSparseAttention>(page);
-        // indexer = "separate" | "fused" | "fpga" (U55C page-bound kernel)
+        // indexer = "separate" | "fused" | "fpga" (U55C kernel of the variant)
         const std::string indexer = p.gets("indexer", "separate");
+        // variant = "bound" (LServe page bound, HeteroLLM) | "maxdot" (manual-deployment kernel semantics)
+        if (p.gets("variant", "bound") == "maxdot") {
+            auto quant = std::make_shared<KeyQuantizer>(scale);
+            auto maxdot = std::make_shared<PageMaxDot>();
+            auto attend = std::make_shared<BlockSparseAttention>(PageMaxDot::kPage);
+            if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+                return compose_pipe(quant, make_fpga_lserve_maxdot(maxdot, topk, k), attend);
+#else
+                throw NotImplementedError("lserve: indexer=fpga needs a build with TAPA=1");
+#endif
+            }
+            if (indexer == "fused") return compose_pipe(quant, fuse(maxdot, topk, "compute_rel+retrieval"), attend);
+            return compose_pipe(quant, maxdot, topk, attend);
+        }
+        auto prep = std::make_shared<PageIndexBuilder>(page, scale);
+        auto score = std::make_shared<MinMaxScore>();
+        auto apply = std::make_shared<BlockSparseAttention>(page);
         if (indexer == "fpga") {
 #ifdef HETEROLLM_WITH_TAPA
             return compose_pipe(prep, make_fpga_lserve(score, topk, k), apply);
