@@ -58,6 +58,16 @@ inline void write_query(std::vector<uint32_t> (&raw)[kChannels], const int16_t* 
         }
 }
 
+/// First line of channel c that write_query rewrites: the block of its first
+/// padding key, or the query; the channel's lines from there on change per call.
+inline int dirty_from(int c, size_t n, int lpc) {
+    const size_t lo = static_cast<size_t>(c) * lpc;
+    if (n >= lo + static_cast<size_t>(lpc)) return lpc * 4;
+    const int first = n > lo ? static_cast<int>(n - lo) : 0;
+    return first / 16 * 64;
+}
+/// Bytes of channel c from line `from` to the end.
+inline size_t tail_bytes(const std::vector<uint32_t>& ch, int from) { return ch.size() * 4 - size_t(from) * 64; }
 }  // namespace layout
 }  // namespace seer
 }  // namespace lib

@@ -48,26 +48,26 @@ protected:
         std::vector<int32_t> ids(LB_TOP_K);
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
-            if (!xrt_ || xrt_version_ != packed_version_) {
+            if (!xrt_ || xrt_version_ != packed_version_) {  // pages resident per version
                 xrt_ = fpga::XrtKernel::get(bit, "lserve_bound_top");
                 for (int c = 0; c < LB_CHANNELS; ++c) {
                     page_bo_[c] = xrt_->buffer(3 + c, raw_[c].size() * 2);
                     fpga::XrtKernel::upload(page_bo_[c], raw_[c].data(), raw_[c].size() * 2);
                 }
-                q_bo_ = xrt_->buffer(2, LB_DIM * 2);
-                ids_bo_ = xrt_->buffer(3 + LB_CHANNELS, LB_TOP_K * 4);
+                q_ = xrt_->mapped_buffer(2, LB_DIM * 2);
+                ids_ = xrt_->mapped_buffer(3 + LB_CHANNELS, LB_TOP_K * 4);
+                run_ = xrt::run(xrt_->kernel());
+                run_.set_arg(0, static_cast<int>(P));
+                run_.set_arg(1, static_cast<int>(pages_per_ch_));
+                run_.set_arg(2, q_.bo);
+                for (int c = 0; c < LB_CHANNELS; ++c) run_.set_arg(3 + c, page_bo_[c]);
+                run_.set_arg(3 + LB_CHANNELS, ids_.bo);
                 xrt_version_ = packed_version_;
             }
-            fpga::XrtKernel::upload(q_bo_, qi, LB_DIM * 2);
-            xrt::run run(xrt_->kernel());
-            run.set_arg(0, static_cast<int>(P));
-            run.set_arg(1, static_cast<int>(pages_per_ch_));
-            run.set_arg(2, q_bo_);
-            for (int c = 0; c < LB_CHANNELS; ++c) run.set_arg(3 + c, page_bo_[c]);
-            run.set_arg(3 + LB_CHANNELS, ids_bo_);
-            run.start();
-            run.wait();
-            fpga::XrtKernel::download(ids_bo_, ids.data(), LB_TOP_K * 4);
+            q_.write(qi, LB_DIM * 2);
+            run_.start();
+            run_.wait();
+            ids_.read(ids.data(), LB_TOP_K * 4);
         } else {
             std::vector<lb_line> qv(LB_CHUNKS);
             for (int c = 0; c < LB_CHUNKS; ++c)
@@ -107,7 +107,9 @@ private:
     std::vector<int16_t> raw_[LB_CHANNELS];
     uint64_t packed_version_ = ~0ull;
     std::shared_ptr<fpga::XrtKernel> xrt_;
-    xrt::bo page_bo_[LB_CHANNELS], q_bo_, ids_bo_;
+    xrt::bo page_bo_[LB_CHANNELS];
+    fpga::XrtKernel::Mapped q_, ids_;
+    xrt::run run_;
     uint64_t xrt_version_ = ~0ull;
 };
 

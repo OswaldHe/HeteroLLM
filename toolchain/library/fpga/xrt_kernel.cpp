@@ -52,6 +52,20 @@ std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::
     return k;
 }
 
+XrtKernel::Mapped XrtKernel::mapped_buffer(int arg, size_t bytes) {
+    const char* on = std::getenv("HETEROLLM_P2P");
+    const char* mb = std::getenv("HETEROLLM_P2P_MAX_MB");
+    if (!(on && std::string(on) == "0") && bytes <= static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) {
+        try {
+            xrt::bo bo(device_, std::max<size_t>(bytes, 64), xrt::bo::flags::p2p, kernel_.group_id(arg));
+            char* host = bo.map<char*>();
+            return Mapped{bo, host};
+        } catch (...) {  // P2P off in the shell, bank without p2p, or BAR space exhausted
+        }
+    }
+    return Mapped{buffer(arg, bytes), nullptr};
+}
+
 }  // namespace fpga
 
 namespace tapa_df {

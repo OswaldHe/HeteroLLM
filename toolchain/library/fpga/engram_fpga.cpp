@@ -144,30 +144,37 @@ private:
             }
             version_ = t.version();
         }
-        auto tok = x->buffer(5, tokens.size() * sizeof(int));
-        fpga::XrtKernel::upload(tok, tokens.data(), tokens.size() * sizeof(int));
         const size_t out_bytes = out[0].size() * sizeof(FVec);
         constexpr int a_out = 22 + 2 * kCh;
-        std::vector<xrt::bo> ob;
-        for (int i = 0; i < k::TOK_PAR; ++i) ob.push_back(x->buffer(a_out + i, out_bytes));
-        xrt::run run(x->kernel());
-        run.set_arg(0, static_cast<int>(tokens.size()));
-        run.set_arg(1, static_cast<int>(hash_->pad_id()));
-        for (int i = 0; i < 3; ++i) run.set_arg(2 + i, hash_->mult(i));
-        run.set_arg(5, tok);
-        for (int h = 0; h < k::TOTAL_HEADS; ++h) run.set_arg(6 + h, tables_[h]);
-        for (int h = 0; h < 2 * kCh; ++h) run.set_arg(22 + h, weight_bo_[h]);
-        for (int i = 0; i < k::TOK_PAR; ++i) run.set_arg(a_out + i, ob[i]);
-        run.start();
-        run.wait();
-        for (int i = 0; i < k::TOK_PAR; ++i) fpga::XrtKernel::download(ob[i], out[i].data(), out_bytes);
+        if (run_tokens_ != tokens.size() || run_version_ != version_) {  // buffers and arguments per batch size
+            tok_ = x->mapped_buffer(5, tokens.size() * sizeof(int));
+            ob_.clear();
+            for (int i = 0; i < k::TOK_PAR; ++i) ob_.push_back(x->buffer(a_out + i, out_bytes));
+            run_ = xrt::run(x->kernel());
+            run_.set_arg(0, static_cast<int>(tokens.size()));
+            run_.set_arg(1, static_cast<int>(hash_->pad_id()));
+            for (int i = 0; i < 3; ++i) run_.set_arg(2 + i, hash_->mult(i));
+            run_.set_arg(5, tok_.bo);
+            for (int h = 0; h < k::TOTAL_HEADS; ++h) run_.set_arg(6 + h, tables_[h]);
+            for (int h = 0; h < 2 * kCh; ++h) run_.set_arg(22 + h, weight_bo_[h]);
+            for (int i = 0; i < k::TOK_PAR; ++i) run_.set_arg(a_out + i, ob_[i]);
+            run_tokens_ = tokens.size();
+            run_version_ = version_;
+        }
+        tok_.write(tokens.data(), tokens.size() * sizeof(int));
+        run_.start();
+        run_.wait();
+        for (int i = 0; i < k::TOK_PAR; ++i) fpga::XrtKernel::download(ob_[i], out[i].data(), out_bytes);
     }
 
     std::shared_ptr<MultXorHash> hash_;
     std::shared_ptr<GatherProject> proj_;
     std::vector<int16_t> weights_[kCh], weights_b_[kCh];
-    std::vector<xrt::bo> tables_, weight_bo_;
-    uint64_t version_ = ~0ull;
+    std::vector<xrt::bo> tables_, weight_bo_, ob_;
+    fpga::XrtKernel::Mapped tok_;
+    xrt::run run_;
+    size_t run_tokens_ = 0;
+    uint64_t version_ = ~0ull, run_version_ = ~0ull;
 };
 
 }  // namespace

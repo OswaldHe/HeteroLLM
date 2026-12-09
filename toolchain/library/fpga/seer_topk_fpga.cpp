@@ -55,16 +55,29 @@ protected:
         std::vector<int32_t> ids(k::TOP_K);
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
-            auto x = fpga::XrtKernel::get(bit, "indexer_top");
-            std::vector<xrt::bo> in;
-            for (int c = 0; c < layout::kChannels; ++c) {  // the kernel reloads all keys per call
-                in.push_back(x->buffer(2 + c, raw_[c].size() * 4));
-                fpga::XrtKernel::upload(in.back(), raw_[c].data(), raw_[c].size() * 4);
+            if (!x_ || xrt_version_ != version_) {  // keys resident per version
+                x_ = fpga::XrtKernel::get(bit, "indexer_top");
+                keys_.clear();
+                for (int c = 0; c < layout::kChannels; ++c) {
+                    keys_.push_back(x_->mapped_buffer(2 + c, raw_[c].size() * 4));
+                    keys_.back().write(raw_[c].data(), raw_[c].size() * 4);
+                }
+                ids_ = x_->mapped_buffer(10, k::TOP_K * 4);
+                run_ = xrt::run(x_->kernel());
+                run_.set_arg(0, lpc_);
+                run_.set_arg(1, 1);
+                for (int c = 0; c < layout::kChannels; ++c) run_.set_arg(2 + c, keys_[c].bo);
+                run_.set_arg(10, ids_.bo);
+                xrt_version_ = version_;
+            } else {  // per call only the query, the appended key and the padding keys change
+                for (int c = 0; c < layout::kChannels; ++c) {
+                    const int from = layout::dirty_from(c, N, lpc_);
+                    keys_[c].write(&raw_[c][size_t(from) * 16], layout::tail_bytes(raw_[c], from), size_t(from) * 64);
+                }
             }
-            auto ids_bo = x->buffer(10, k::TOP_K * 4);
-            auto run = x->kernel()(lpc_, 1, in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], ids_bo);
-            run.wait();
-            fpga::XrtKernel::download(ids_bo, ids.data(), k::TOP_K * 4);
+            run_.start();
+            run_.wait();
+            ids_.read(ids.data(), k::TOP_K * 4);
         } else {
             std::vector<tapa::vec_t<int, 16>> topk(k::TOP_K / 16);
             fpga::timed_invoke(k::indexer_top, bit, lpc_, 1, fpga::line_views<Line, layout::kChannels>(raw_),
@@ -92,7 +105,11 @@ private:
     size_t k_;
     int lpc_ = 0;
     std::vector<uint32_t> raw_[layout::kChannels];
-    uint64_t version_ = ~0ull;
+    uint64_t version_ = ~0ull, xrt_version_ = ~0ull;
+    std::shared_ptr<fpga::XrtKernel> x_;
+    std::vector<fpga::XrtKernel::Mapped> keys_;
+    fpga::XrtKernel::Mapped ids_;
+    xrt::run run_;
 };
 
 }  // namespace

@@ -47,19 +47,33 @@ protected:
         std::vector<std::vector<ap_uint<128>>> bits(layout::kChannels, std::vector<ap_uint<128>>(words, ap_uint<128>(0)));
         const std::string& bit = tapa_df::bitstream();
         if (fpga::is_xclbin(bit)) {
-            auto x = fpga::XrtKernel::get(bit, "indexer_top");
-            std::vector<xrt::bo> in, outb;
-            for (int c = 0; c < layout::kChannels; ++c) {  // the whole key set is re-sent: this kernel reloads it per call
-                in.push_back(x->buffer(3 + c, raw_[c].size() * 4));
-                fpga::XrtKernel::upload(in.back(), raw_[c].data(), raw_[c].size() * 4);
-                outb.push_back(x->buffer(11 + c, words * 16));
+            if (!x_ || xrt_version_ != version_) {  // keys resident per version
+                x_ = fpga::XrtKernel::get(bit, "indexer_top");
+                keys_.clear();
+                bits_.clear();
+                run_ = xrt::run(x_->kernel());
+                run_.set_arg(0, lpc_);
+                run_.set_arg(1, 1);
+                run_.set_arg(2, t_);
+                for (int c = 0; c < layout::kChannels; ++c) {
+                    keys_.push_back(x_->mapped_buffer(3 + c, raw_[c].size() * 4));
+                    keys_.back().write(raw_[c].data(), raw_[c].size() * 4);
+                    bits_.push_back(x_->mapped_buffer(11 + c, size_t(words) * 16));
+                    run_.set_arg(3 + c, keys_[c].bo);
+                    run_.set_arg(11 + c, bits_[c].bo);
+                }
+                xrt_version_ = version_;
+            } else {  // per call only the query, the appended key and the padding keys change
+                for (int c = 0; c < layout::kChannels; ++c) {
+                    const int from = layout::dirty_from(c, N, lpc_);
+                    keys_[c].write(&raw_[c][size_t(from) * 16], layout::tail_bytes(raw_[c], from), size_t(from) * 64);
+                }
             }
-            auto run = x->kernel()(lpc_, 1, t_, in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], outb[0], outb[1],
-                                   outb[2], outb[3], outb[4], outb[5], outb[6], outb[7]);
-            run.wait();
+            run_.start();
+            run_.wait();
             std::vector<uint32_t> w(words * 4);
             for (int c = 0; c < layout::kChannels; ++c) {
-                fpga::XrtKernel::download(outb[c], w.data(), words * 16);
+                bits_[c].read(w.data(), words * 16);
                 for (int i = 0; i < words; ++i)
                     for (int b = 0; b < 4; ++b) bits[c][i](b * 32 + 31, b * 32) = w[i * 4 + b];
             }
@@ -80,7 +94,10 @@ protected:
 private:
     int t_, lpc_ = 0;
     std::vector<uint32_t> raw_[layout::kChannels];
-    uint64_t version_ = ~0ull;
+    uint64_t version_ = ~0ull, xrt_version_ = ~0ull;
+    std::shared_ptr<fpga::XrtKernel> x_;
+    std::vector<fpga::XrtKernel::Mapped> keys_, bits_;
+    xrt::run run_;
 };
 
 }  // namespace

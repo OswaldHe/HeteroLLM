@@ -19,6 +19,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -154,6 +155,24 @@ public:
         bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE, n, offset);
         bo.read(dst, n, offset);
     }
+
+    /// Kernel-argument buffer the host accesses in place: an XRT p2p buffer in
+    /// the argument's bank, mapped through the PCIe BAR (a transfer is a memcpy,
+    /// no DMA round trip), when P2P is on and `bytes` is at most
+    /// HETEROLLM_P2P_MAX_MB; otherwise a normal buffer moved by DMA.
+    struct Mapped {
+        xrt::bo bo;
+        char* host = nullptr;
+        void write(const void* src, size_t n, size_t offset = 0) {
+            if (host) std::memcpy(host + offset, src, n);
+            else upload(bo, src, n, offset);
+        }
+        void read(void* dst, size_t n, size_t offset = 0) {
+            if (host) std::memcpy(dst, host + offset, n);
+            else download(bo, dst, n, offset);
+        }
+    };
+    Mapped mapped_buffer(int arg, size_t bytes);
 
 private:
     XrtKernel(const std::string& xclbin, const std::string& kernel_name);
