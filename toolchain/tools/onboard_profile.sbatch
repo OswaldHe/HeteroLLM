@@ -79,7 +79,7 @@ e2e lserve         lserve head_dim=128,page_size=16,top_k=64 seq_len=16384,65536
 e2e lserve_maxdot  lserve head_dim=128,top_k=64,variant=maxdot seq_len=16384,65536,131072 $K/lserve/indexer_lserve_long_v2.xclbin
 e2e seer_topk      seer_topk head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int seq_len=16384,65536,262144 \
                    $K/seerattention/indexer_seer_token_budget.xclbin
-e2e seer_threshold seer_threshold head_dim=128,d_gate=128,block_size=64,variant=int seq_len=16384,65536,262144 \
+e2e seer_threshold seer_threshold head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000 seq_len=16384,65536,262144 \
                    $K/seerattention/seer_threshold_top.xclbin
 e2e bm25_rag       bm25_rag top_k=16 num_docs=100000,1000000,4000000 $BM25_PRE_XCLBIN
 e2e bm25_manual    bm25_rag top_k=16,variant=manual num_docs=100000,1000000,4000000 $BM25_MANUAL_XCLBIN

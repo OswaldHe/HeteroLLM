@@ -44,7 +44,7 @@ WORKLOADS = {
                [16384, 65536, 262144, 1048576], [4096, 8192, 16384], "decode", _files("lserve")),
     "seer_topk": ("seer_topk", "head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fused", "seq_len",
                   [16384, 65536, 262144], [4096, 8192, 16384], "decode", _files("seer_topk", gpu="seer_topk_int")),
-    "seer_threshold": ("seer_threshold", "head_dim=128,d_gate=128,block_size=64,variant=int,indexer=fused",
+    "seer_threshold": ("seer_threshold", "head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000,indexer=fused",
                        "seq_len", [16384, 65536, 262144], [4096, 8192, 16384], "decode", _files("seer_threshold", gpu="seer_threshold_int")),
     "bm25_rag": ("bm25_rag", "top_k=16,indexer=fused", "num_docs", [100000, 1000000, 4000000], [2000, 4000, 8000],
                  "decode", _files("bm25_rag")),
