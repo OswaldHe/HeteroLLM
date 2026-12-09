@@ -119,7 +119,8 @@ void lb_merge(const int pages_per_ch, tapa::istreams<float, LB_CHANNELS>& score_
         }
 }
 
-void lb_topk(const int total_pages, tapa::istream<float>& score_in, tapa::ostream<int>& id_out) {
+void lb_topk(const int pages_per_ch, tapa::istream<float>& score_in, tapa::ostream<int>& id_out) {
+    const int total_pages = pages_per_ch * LB_CHANNELS;  // invoke() arguments must be plain values
     ap_uint<64> keys[LB_TOP_K];
 #pragma HLS array_partition variable=keys complete
     int min_slot = 0;
@@ -186,7 +187,7 @@ void lserve_bound_top(const int n_pages, const int pages_per_ch, tapa::mmap<lb_l
         .invoke<tapa::join>(lb_core, n_pages, pages_per_ch, 6, q_fifo, page_fifo, score_fifo)
         .invoke<tapa::join>(lb_core, n_pages, pages_per_ch, 7, q_fifo, page_fifo, score_fifo)
         .invoke<tapa::join>(lb_merge, pages_per_ch, score_fifo, merged)
-        .invoke<tapa::join>(lb_topk, pages_per_ch * LB_CHANNELS, merged, ids)
+        .invoke<tapa::join>(lb_topk, pages_per_ch, merged, ids)
         .invoke<tapa::join>(lb_write_ids, topk_id_mem, ids);
 }
 

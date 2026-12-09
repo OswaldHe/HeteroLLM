@@ -200,6 +200,53 @@ void BlockAttention::run_ref_kernel(const KVCache& kv, const BlockIds& ids, cons
     HL_PERF_READ_BYTES(kv, 2 * rows.size() * D * sizeof(float));
 }
 
+void GateKeyQuantizer::run_ref_kernel(const KVCache& kv, GateKeys16& g) {
+    const size_t L = kv.length();
+    const size_t D = kv.head_dim();
+    const size_t N = (L + block_ - 1) / block_;
+    g.resize({N, d_gate_});
+    const float* k = kv.data(here());
+    int16_t* out = g.data(here());
+    std::vector<float> pooled(D);
+    for (size_t n = 0; n < N; ++n) {
+        const size_t end = std::min(L, (n + 1) * block_);
+        for (size_t d = 0; d < D; ++d) {
+            pooled[d] = 0.0f;
+        }
+        for (size_t r = n * block_; r < end; ++r) {
+            for (size_t d = 0; d < D; ++d) {
+                pooled[d] += k[r * D + d];
+            }
+        }
+        for (size_t d = 0; d < D; ++d) {
+            pooled[d] /= static_cast<float>(end - n * block_);
+        }
+        for (size_t j = 0; j < d_gate_; ++j) {
+            float acc = 0.0f;
+            for (size_t d = 0; d < D; ++d) {
+                acc += pooled[d] * w_[d * d_gate_ + j];
+            }
+            out[n * d_gate_ + j] = quantize_int16(acc * scale_);
+        }
+    }
+}
+
+void GateIntScore::run_ref_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) {
+    const size_t N = g.dim(0);
+    const size_t Dg = g.dim(1);
+    s.resize({N});
+    const int16_t* k = g.data(here());
+    const int16_t* qg = q.field_data<int16_t>(2, here());
+    float* out = s.data(here());
+    for (size_t n = 0; n < N; ++n) {
+        int64_t dot = 0;
+        for (size_t d = 0; d < Dg; ++d) {
+            dot += qg[d] * k[n * Dg + d];
+        }
+        out[n] = static_cast<float>(dot);
+    }
+}
+
 namespace {
 runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
     runtime::PipelineEntry e;
@@ -213,9 +260,38 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
         size_t dg = static_cast<size_t>(p.geti("d_gate", 64));
         auto w = p.array_or_random("w_gate", {D, dg}, static_cast<uint64_t>(p.geti("seed", 0)) + 7,
                                    1.0f / std::sqrt(static_cast<float>(D)));
+        auto app = std::make_shared<BlockAttention>(block);
+        const std::string indexer = p.gets("indexer", "separate");
+        // variant = "softmax" (SeerAttention-R, HeteroLLM) | "int" (manual-deployment kernel semantics)
+        if (p.gets("variant", "softmax") == "int") {
+            auto quant = std::make_shared<GateKeyQuantizer>(block, dg, std::move(w),
+                                                            static_cast<float>(p.get("index_scale", 64.0)));
+            auto score = std::make_shared<GateIntScore>();
+            if (threshold) {
+                const int t = static_cast<int>(p.geti("int_threshold", 0));
+                auto sel = std::make_shared<IntThreshold>(static_cast<float>(t) + 1.0f);  // integer score > t
+                if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+                    return compose_pipe(quant, make_fpga_seer_threshold(score, sel, t), app);
+#else
+                    throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
+#endif
+                }
+                return compose_pipe(quant, score, sel, app);
+            }
+            const size_t k = static_cast<size_t>(p.geti("top_k", 32));
+            auto sel = std::make_shared<IntTopK>(k);
+            if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+                return compose_pipe(quant, make_fpga_seer_topk(score, sel, k), app);
+#else
+                throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
+#endif
+            }
+            return compose_pipe(quant, score, sel, app);
+        }
         auto prep = std::make_shared<GateKeyBuilder>(block, dg, std::move(w));
         auto rel = std::make_shared<GateScore>();
-        auto app = std::make_shared<BlockAttention>(block);
         if (threshold)
             return compose_pipe(prep, rel,
                                 std::make_shared<ThresholdRetrieval<BlockScore, BlockIds>>(
@@ -234,7 +310,11 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
         kv.assign_field<float>(1, random_floats(L * D, seed + 1), {L, D});
         auto& q = p.get<SeerQuery>();
         q.assign(random_floats(D, seed + 2), {D});
-        q.assign_field<float>(1, random_floats(dg, seed + 3), {dg});
+        auto qg = random_floats(dg, seed + 3);
+        std::vector<int16_t> qgi(dg);
+        for (size_t d = 0; d < dg; ++d) qgi[d] = quantize_int16(qg[d] * static_cast<float>(params.get("index_scale", 64.0)));
+        q.assign_field<float>(1, qg, {dg});
+        q.assign_field<int16_t>(2, qgi, {dg});
     };
     e.detect_env = [](Pipeline& p) { return runtime::Env{{"seq_len", static_cast<int64_t>(p.get<KVCache>().length())}}; };
     return e;

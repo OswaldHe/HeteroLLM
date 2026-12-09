@@ -112,10 +112,14 @@ class GateKeys : public MemoryIndex<float> {
 public:
     std::string type_name() const override { return "GateKeys"; }
 };
-/// Query q [D] plus field 1 q_gate [d_gate] (projected by the prologue on the dense unit).
+/// q [D], field 1 q_gate [d_gate] (projected by the prologue on the dense unit),
+/// field 2 q_gate_index: q_gate quantized to int16 (variant=int).
 class SeerQuery : public InputQuery<float> {
 public:
-    SeerQuery() { add_typed_field<float>("q_gate"); }
+    SeerQuery() {
+        add_typed_field<float>("q_gate");
+        add_typed_field<int16_t>("q_gate_index");
+    }
     std::string type_name() const override { return "SeerQuery"; }
 };
 class BlockScore : public Score<float> {
@@ -173,6 +177,49 @@ protected:
 private:
     size_t block_;
 };
+
+// ---- variant=int: the semantics of the manual-deployment kernels
+// (kernels/seerattention): int16 gate keys, raw int16 dot-product scores (no
+// softmax), threshold "score > T" (seer_threshold) or top-k (seer_topk). ----
+
+/// Gate keys quantized to int16 (x index_scale): [n_blocks, d_gate].
+class GateKeys16 : public MemoryIndex<int16_t> {
+public:
+    std::string type_name() const override { return "GateKeys16"; }
+};
+
+class GateKeyQuantizer : public PrepareMem<KVCache, GateKeys16> {
+public:
+    GateKeyQuantizer(size_t block, size_t d_gate, std::vector<float> w, float scale)
+        : block_(block), d_gate_(d_gate), w_(std::move(w)), scale_(scale) {}
+
+protected:
+    void run_ref_kernel(const KVCache& kv, GateKeys16& g) override;
+
+private:
+    size_t block_, d_gate_;
+    std::vector<float> w_;
+    float scale_;
+};
+
+/// Raw int16 dot product of q_gate_index with every gate key (exact; as float).
+class GateIntScore : public ComputeRel<GateKeys16, SeerQuery, BlockScore> {
+protected:
+    void run_ref_kernel(const GateKeys16& g, const SeerQuery& q, BlockScore& s) override;
+};
+
+using IntTopK = TopKRetrieval<BlockScore, BlockIds>;
+using IntThreshold = ThresholdRetrieval<BlockScore, BlockIds>;
+using IntScoreTopK = Fused<GateIntScore, IntTopK>;
+using IntScoreThreshold = Fused<GateIntScore, IntThreshold>;
+
+#ifdef HETEROLLM_WITH_TAPA
+/// kernels/seerattention/indexer_seer_token_budget.h (top-64 gate keys).
+std::shared_ptr<IntScoreTopK> make_fpga_seer_topk(std::shared_ptr<GateIntScore> s, std::shared_ptr<IntTopK> r, size_t k);
+/// kernels/seerattention/indexer_seer_threshold.h (score > threshold bitmaps).
+std::shared_ptr<IntScoreThreshold> make_fpga_seer_threshold(std::shared_ptr<GateIntScore> s,
+                                                            std::shared_ptr<IntThreshold> r, int threshold);
+#endif
 
 void register_pipelines();
 
