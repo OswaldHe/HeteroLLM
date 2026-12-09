@@ -11,9 +11,10 @@
 // 0-31, min 32-63, max 32-63, ..., max 96-127). The query (128 int16) is 4
 // lines in q_mem. Pages beyond n_pages (padding) score -inf.
 //
-// Each channel scores one page every 8 cycles and keeps its own top-k in a
-// sorted insertion network (one key per cycle); the final top-k inserts the
-// LB_CHANNELS x k channel candidates. Keys order by (score desc, page id asc);
+// Each channel scores one page every 8 cycles; LB_GROUPS sorted insertion
+// networks (one key per cycle) each keep the top-k of LB_CHANNELS / LB_GROUPS
+// channels, taken round robin, and the final top-k inserts the groups'
+// candidates. (Per-channel networks, idle 7 cycles in 8, did not route.) Keys order by (score desc, page id asc);
 // within a channel the local order agrees with it, so the result is exactly
 // the global top-k. Ties resolve to the lower page id like the functional
 // definition; ids are written best first.
@@ -29,6 +30,8 @@ constexpr int LB_CHUNKS = LB_DIM / LB_LANES;  // 4
 constexpr int LB_LINES_PER_PAGE = 2 * LB_CHUNKS;
 constexpr int LB_CHANNELS = 16;
 constexpr int LB_TOP_K = 64;
+constexpr int LB_GROUPS = 2;
+constexpr int LB_GROUP_CH = LB_CHANNELS / LB_GROUPS;
 
 using lb_line = tapa::vec_t<ap_int<16>, LB_LANES>;
 
@@ -97,14 +100,16 @@ void lb_config(const int n_pages, tapa::ostreams<int, LB_CHANNELS>& real_out) {
     for (int c = 0; c < LB_CHANNELS; ++c) {
 #pragma HLS pipeline II=1
         real_out[c].write(n_pages > c ? (n_pages - c + LB_CHANNELS - 1) / LB_CHANNELS : 0);
+        real_out[c].write(c);
     }
 }
 
-// One instance per channel: page bound over 128 dimensions, one line per cycle,
-// and the channel's top-k over its real pages (local ids).
+// One instance per channel: page bound over 128 dimensions, one line per cycle;
+// one key per page (score, global page id; 0 for padding pages).
 void lb_core(const int pages_per_ch, tapa::istream<int>& real_in, tapa::istream<lb_line>& q_in,
              tapa::istream<lb_line>& page_in, tapa::ostream<ap_uint<64>>& cand_out) {
     const int real = real_in.read();
+    const int ch = real_in.read();
     ap_int<16> q[LB_DIM];
 #pragma HLS array_partition variable=q complete
     for (int c = 0; c < LB_CHUNKS; ++c) {
@@ -114,12 +119,6 @@ void lb_core(const int pages_per_ch, tapa::istream<int>& real_in, tapa::istream<
 #pragma HLS unroll
             q[c * LB_LANES + j] = line[j];
         }
-    }
-    ap_uint<64> keys[LB_TOP_K];
-#pragma HLS array_partition variable=keys complete
-    for (int s = 0; s < LB_TOP_K; ++s) {
-#pragma HLS unroll
-        keys[s] = 0;
     }
     ap_int<64> acc = 0;
     lb_line mins;
@@ -142,8 +141,34 @@ void lb_core(const int pages_per_ch, tapa::istream<int>& real_in, tapa::istream<
             const ap_int<64> sum = (c == 0 ? ap_int<64>(0) : acc) + part;
             acc = sum;
             const int page = i / LB_LINES_PER_PAGE;
-            if (c == LB_CHUNKS - 1 && page < real) lb_insert(keys, lb_key(float(sum.to_int64()), page));
+            if (c == LB_CHUNKS - 1)
+                cand_out.write(page < real ? lb_key(float(sum.to_int64()), page * LB_CHANNELS + ch) : ap_uint<64>(0));
         }
+    }
+
+}
+
+// One instance per group of LB_GROUP_CH channels: their keys round robin, one
+// insertion per cycle; then the group's top-k.
+void lb_group_topk(const int pages_per_ch, tapa::istreams<ap_uint<64>, LB_GROUP_CH>& key_in,
+                   tapa::ostream<ap_uint<64>>& cand_out) {
+    ap_uint<64> keys[LB_TOP_K];
+#pragma HLS array_partition variable=keys complete
+    for (int s = 0; s < LB_TOP_K; ++s) {
+#pragma HLS unroll
+        keys[s] = 0;
+    }
+    const int total = pages_per_ch * LB_GROUP_CH;
+    int c = 0;
+    for (int i = 0; i < total; ++i) {
+#pragma HLS pipeline II=1
+        ap_uint<64> key = 0;
+        for (int k = 0; k < LB_GROUP_CH; ++k) {
+#pragma HLS unroll
+            if (k == c) key = key_in[k].read();
+        }
+        c = c == LB_GROUP_CH - 1 ? 0 : c + 1;
+        if (key != 0) lb_insert(keys, key);
     }
     for (int s = 0; s < LB_TOP_K; ++s) {
 #pragma HLS pipeline II=1
@@ -151,23 +176,19 @@ void lb_core(const int pages_per_ch, tapa::istream<int>& real_in, tapa::istream<
     }
 }
 
-// Final top-k over the channels' candidates: local id p of channel c is page
-// p * LB_CHANNELS + c; padding pages (id >= n_pages) are dropped.
-void lb_topk(const int n_pages, tapa::istreams<ap_uint<64>, LB_CHANNELS>& cand_in, tapa::ostream<int>& id_out) {
+// Final top-k over the groups' candidates (keys carry global page ids).
+void lb_topk(tapa::istreams<ap_uint<64>, LB_GROUPS>& cand_in, tapa::ostream<int>& id_out) {
     ap_uint<64> keys[LB_TOP_K];
 #pragma HLS array_partition variable=keys complete
     for (int s = 0; s < LB_TOP_K; ++s) {
 #pragma HLS unroll
         keys[s] = 0;
     }
-    for (int c = 0; c < LB_CHANNELS; ++c) {
+    for (int g = 0; g < LB_GROUPS; ++g) {
         for (int s = 0; s < LB_TOP_K; ++s) {
 #pragma HLS pipeline II=1
-            const ap_uint<64> local = cand_in[c].read();
-            const int id = int(ap_uint<32>(~ap_uint<32>(local(31, 0)))) * LB_CHANNELS + c;
-            // Same score bits, global id: (ordered score << 32) | ~id.
-            const ap_uint<64> key = (ap_uint<64>(local(63, 32)) << 32) | ap_uint<64>(ap_uint<32>(~ap_uint<32>(id)));
-            if (local != 0 && id < n_pages) lb_insert(keys, key);
+            const ap_uint<64> key = cand_in[g].read();
+            if (key != 0) lb_insert(keys, key);
         }
     }
     for (int s = 0; s < LB_TOP_K; ++s) {
@@ -196,15 +217,17 @@ void lserve_bound_top(const int n_pages, const int pages_per_ch, tapa::mmap<lb_l
                       tapa::mmaps<lb_line, LB_CHANNELS> page_mem, tapa::mmap<int> topk_id_mem) {
     tapa::streams<lb_line, LB_CHANNELS> q_fifo("q_fifo");
     tapa::streams<lb_line, LB_CHANNELS> page_fifo("page_fifo");
-    tapa::streams<ap_uint<64>, LB_CHANNELS, LB_TOP_K> cand_fifo("cand_fifo");
+    tapa::streams<ap_uint<64>, LB_CHANNELS, 8> key_fifo("key_fifo");
+    tapa::streams<ap_uint<64>, LB_GROUPS, LB_TOP_K> cand_fifo("cand_fifo");
     tapa::streams<int, LB_CHANNELS> real_fifo("real_fifo");
     tapa::stream<int> ids("ids");
     tapa::task()
         .invoke<tapa::join>(lb_config, n_pages, real_fifo)
         .invoke<tapa::join>(lb_read_query, q_mem, q_fifo)
         .invoke<tapa::join, LB_CHANNELS>(lb_read_pages, pages_per_ch, page_mem, page_fifo)
-        .invoke<tapa::join, LB_CHANNELS>(lb_core, pages_per_ch, real_fifo, q_fifo, page_fifo, cand_fifo)
-        .invoke<tapa::join>(lb_topk, n_pages, cand_fifo, ids)
+        .invoke<tapa::join, LB_CHANNELS>(lb_core, pages_per_ch, real_fifo, q_fifo, page_fifo, key_fifo)
+        .invoke<tapa::join, LB_GROUPS>(lb_group_topk, pages_per_ch, key_fifo, cand_fifo)
+        .invoke<tapa::join>(lb_topk, cand_fifo, ids)
         .invoke<tapa::join>(lb_write_ids, topk_id_mem, ids);
 }
 
