@@ -57,6 +57,15 @@ hls-u55c-lserve: indexer_lserve.h
 hls-u55c-lserve-long: indexer_lserve_long.h
 	$(TOOL) compile --top $(TOP) --platform xilinx_u55c_gen3x16_xdma_3_202210_1 -f $< -o $(TOP).xo
 
+# HeteroLLM precomputed-TF-IDF BM25 kernel (bm25/indexer_bm25_pre.h): HLS, then link.
+PLATFORM ?= xilinx_u55c_gen3x16_xdma_3_202210_1
+VPP ?= v++
+hls-u55c-bm25-pre: bm25/indexer_bm25_pre.h
+	$(TOOL) compile --top bm25_pre_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o bm25/bm25_pre_top.xo
+
+xclbin-u55c-bm25-pre: bm25/bm25_pre_top.xo bm25/bm25_pre_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config bm25/bm25_pre_link.cfg -o bm25/bm25_pre_top.xclbin $<
+
 hls-u55c-bm25: indexer_bm25.h
 	$(TOOL) compile --top $(TOP) --platform xilinx_u55c_gen3x16_xdma_3_202210_1 -f $< -o $(TOP).xo
 

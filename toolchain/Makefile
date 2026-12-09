@@ -34,11 +34,13 @@ ifeq ($(HIP),1)
 endif
 ifeq ($(TAPA),1)
   DEFS    += -DHETEROLLM_WITH_TAPA
-  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer \
+  TAPA_FLAGS := -isystem $(TAPA_PREFIX)/include -isystem $(VITIS_HLS_INC) -I$(KERNELS)/dsa_indexer -I$(KERNELS)/bm25 \
                 -Wno-attributes -Wno-unknown-pragmas -Wno-unused-label -Wno-unused-parameter
   HW_OBJS += $(patsubst %.cpp,$(BUILD)/%.o,$(wildcard library/fpga/*.cpp))
+  XRT_PATH ?= /opt/xilinx/xrt
+  TAPA_FLAGS += -isystem $(XRT_PATH)/include
   LDLIBS  += -L$(TAPA_PREFIX)/lib -Wl,-rpath,$(TAPA_PREFIX)/lib -ltapa -lcontext -lthread -lfrt -lglog -lgflags \
-             -lOpenCL -ltinyxml2 -lyaml-cpp -lstdc++fs
+             -lOpenCL -ltinyxml2 -lyaml-cpp -lstdc++fs -L$(XRT_PATH)/lib -Wl,-rpath,$(XRT_PATH)/lib -lxrt_coreutil -luuid
 endif
 
 LIB_SRCS := $(wildcard library/*.cpp) runtime/devices.cpp

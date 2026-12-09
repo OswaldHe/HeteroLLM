@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <random>
 #include <string>
 #include <vector>
@@ -34,6 +35,35 @@ void ref_attend_rows(const float* q, const float* keys, const float* values, siz
                      size_t nrows, float* out);
 /// Rows covered by the selected blocks, clipped to [0, len).
 std::vector<int32_t> block_rows(const int32_t* blocks, size_t nblocks, size_t block_size, size_t len);
+
+// ---- fp16 storage ---------------------------------------------------------------
+
+/// fp32 -> fp16 bits, round to nearest even; values below the smallest normal
+/// fp16 (and fp16 subnormals) flush to zero, as in the FPGA kernels.
+inline uint16_t float_to_half_bits(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const int32_t exp = static_cast<int32_t>((x >> 23) & 0xFF) - 127 + 15;
+    uint32_t man = x & 0x7FFFFFu;
+    if (((x >> 23) & 0xFF) == 0xFF) return static_cast<uint16_t>(sign | 0x7C00u | (man ? 0x200u : 0u));
+    if (exp <= 0) return static_cast<uint16_t>(sign);
+    uint32_t h = (static_cast<uint32_t>(exp) << 10) | (man >> 13);
+    const uint32_t rest = man & 0x1FFFu;
+    if (rest > 0x1000u || (rest == 0x1000u && (h & 1u))) ++h;  // may carry into the exponent (correct)
+    if (h >= 0x7C00u) return static_cast<uint16_t>(sign | 0x7C00u);
+    return static_cast<uint16_t>(sign | h);
+}
+/// fp16 bits -> fp32 (subnormals flushed to zero).
+inline float half_bits_to_float(uint16_t h) {
+    const uint32_t sign = (h & 0x8000u) << 16, exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu;
+    uint32_t x = sign;
+    if (exp == 31) x |= 0x7F800000u | (man << 13);
+    else if (exp != 0) x |= ((exp + 112) << 23) | (man << 13);
+    float f;
+    std::memcpy(&f, &x, 4);
+    return f;
+}
 
 // ---- synthetic data ---------------------------------------------------------
 

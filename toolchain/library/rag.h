@@ -29,14 +29,35 @@ public:
     }
 };
 
-/// Forward index: partial BM25 score per (doc, term) [nnz], field 1 terms [nnz], field 2 doc_ptr [N+1].
+/// BM25 scoring variants.
+///  precomputed (HeteroLLM): partial = idf(t) * (k1+1) f / (f + k1 (1 - b + b dl/avgdl)) with
+///      Lucene idf = ln(1 + (N - df + 0.5)/(df + 0.5)), rounded to fp16, every posting kept.
+///  manual (the manual-deployment FPGA kernel, kernels/bm25/indexer_bm25.h): idf = ln((N64 - df + 0.5)
+///      / (df + 0.5)) with N64 = N rounded up to 64, tf weight (k1+1) f / (f + k1) (no length
+///      normalization), f capped at 255, and only postings whose token id is congruent to the
+///      document id modulo 16 (and < 65536) are scored. This is not BM25; it reproduces the
+///      kernel's semantics for baseline comparisons.
+struct BM25Config {
+    std::string variant = "precomputed";
+    float k1 = 1.2f, b = 0.75f;
+    size_t top_k = 5;
+    int32_t sep = 0;
+    static BM25Config from(const runtime::Params& p);
+    bool manual() const { return variant == "manual"; }
+};
+
+/// Forward index: partial score per kept posting [nnz]; fields: terms [nnz], doc_ptr [N+1],
+/// counts (u8) [nnz], df (i32) [65536] (manual variant).
 class BM25Index : public MemoryIndex<float> {
 public:
     BM25Index() {
         add_typed_field<int32_t>("terms");
         add_typed_field<int64_t>("doc_ptr");
+        add_typed_field<uint8_t>("counts");
+        add_typed_field<int32_t>("df");
     }
     std::string type_name() const override { return "BM25Index"; }
+    size_t num_docs() const { return field(2).numel() ? field(2).numel() - 1 : 0; }
 };
 
 class QueryTokens : public InputQuery<int32_t> {
@@ -58,19 +79,30 @@ public:
 
 class BM25IndexBuilder : public PrepareMem<Corpus, BM25Index> {
 public:
-    BM25IndexBuilder(float k1, float b) : k1_(k1), b_(b) {}
+    explicit BM25IndexBuilder(const BM25Config& c) : cfg_(c) {}
 
 protected:
     void run_ref_kernel(const Corpus& c, BM25Index& idx) override;
 
 private:
-    float k1_, b_;
+    BM25Config cfg_;
 };
 
+/// score(d) = sum over d's kept postings (t, s) with t in the query's distinct terms: s,
+/// accumulated in 4 interleaved partial sums like the FPGA kernels (bit-identical scores).
 class BM25Score : public ComputeRel<BM25Index, QueryTokens, DocScore> {
+public:
+    BM25Score() { HETEROLLM_NATIVE_DENSE(); }
+
 protected:
     void run_ref_kernel(const BM25Index& idx, const QueryTokens& q, DocScore& s) override;
+#ifdef HETEROLLM_WITH_HIP
+    void run_dense_kernel(const BM25Index& idx, const QueryTokens& q, DocScore& s) override;
+#endif
 };
+
+using DocTopK = TopKRetrieval<DocScore, DocIds>;
+using ScoreTopK = Fused<BM25Score, DocTopK>;
 
 class PromptBuilder : public ApplyMem<Corpus, DocIds, NoData, QueryTokens, Prompt, RetMode::INDEX> {
 public:
@@ -82,6 +114,24 @@ protected:
 private:
     int32_t sep_;
 };
+
+/// Distinct query terms as a 65536-bit bitmap (terms >= 65536 are kept in `overflow`).
+struct QueryTermSet {
+    std::vector<uint64_t> bits = std::vector<uint64_t>(65536 / 64, 0);
+    std::vector<int32_t> overflow;
+    explicit QueryTermSet(const int32_t* q, size_t n);
+    bool contains(int32_t t) const {
+        if (t >= 0 && t < 65536) return (bits[t >> 6] >> (t & 63)) & 1u;
+        return std::find(overflow.begin(), overflow.end(), t) != overflow.end();
+    }
+};
+
+#ifdef HETEROLLM_WITH_TAPA
+/// Fused BM25 scoring + top-k on the U55C: the precomputed-TF-IDF kernel
+/// (kernels/bm25/indexer_bm25_pre.h) or the manual kernel (indexer_bm25.h).
+std::shared_ptr<ScoreTopK> make_fpga_bm25(std::shared_ptr<BM25Score> score, std::shared_ptr<DocTopK> topk,
+                                          const BM25Config& c);
+#endif
 
 void register_pipeline();
 

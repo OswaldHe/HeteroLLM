@@ -119,12 +119,13 @@ TEST_CASE("dsa: lightning indexer scores and top-k selection") {
     }
 }
 
-TEST_CASE("bm25_rag: scores match BM25 and the prompt concatenates retrieved documents") {
+TEST_CASE("bm25_rag: precomputed BM25 and manual-kernel variants; the prompt concatenates retrieved documents") {
     Pipeline p = run("bm25_rag", nullptr);
     auto& c = p.get<lib::rag::Corpus>();
     auto tok = c.to_vector();
     auto off = c.field_to_vector<int64_t>(1);
     auto q = p.get<lib::rag::QueryTokens>().to_vector();
+    std::set<int> qset(q.begin(), q.end());  // distinct query terms
     auto score = p.get<lib::rag::DocScore>().to_vector();
     const size_t N = off.size() - 1;
     std::map<int, int> df;
@@ -132,16 +133,14 @@ TEST_CASE("bm25_rag: scores match BM25 and the prompt concatenates retrieved doc
         std::set<int> seen(tok.begin() + off[d], tok.begin() + off[d + 1]);
         for (int t : seen) df[t]++;
     }
+    auto tf = [&](size_t d, int t) { return double(std::count(tok.begin() + off[d], tok.begin() + off[d + 1], t)); };
     double avgdl = double(off[N]) / N;
     for (size_t d : {size_t{0}, N / 3, N - 1}) {
         double s = 0, dl = off[d + 1] - off[d];
-        for (int qt : q) {
-            double tf = std::count(tok.begin() + off[d], tok.begin() + off[d + 1], qt);
-            if (!tf) continue;
-            double idf = std::log(1 + (N - df[qt] + 0.5) / (df[qt] + 0.5));
-            s += idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * dl / avgdl));
-        }
-        CHECK(score[d] == doctest::Approx(s).epsilon(1e-4));
+        for (int t : qset)
+            if (double f = tf(d, t))
+                s += std::log(1 + (N - df[t] + 0.5) / (df[t] + 0.5)) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * dl / avgdl));
+        CHECK(score[d] == doctest::Approx(s).epsilon(2e-3));  // partial scores are stored in fp16
     }
     auto ids = p.get<lib::rag::DocIds>().to_vector();
     auto prompt = output_of<int32_t>(p);
@@ -152,6 +151,24 @@ TEST_CASE("bm25_rag: scores match BM25 and the prompt concatenates retrieved doc
     }
     expect.insert(expect.end(), q.begin(), q.end());
     CHECK(prompt == expect);
+
+    // variant=manual reproduces the manual FPGA kernel: only token ids = doc id (mod 16), no length norm.
+    runtime::Params mp;
+    mp.str = {{"variant", "manual"}};
+    auto& e = runtime::Registry::get().at("bm25_rag");
+    Pipeline m = e.make(mp);
+    e.example_inputs(m, small_env("bm25_rag"), 7, mp);
+    m.read_memory();
+    m.forward();
+    auto mscore = m.get<lib::rag::DocScore>().to_vector();
+    const double N64 = double((N + 63) / 64 * 64);
+    for (size_t d : {size_t{0}, N / 3, N - 1}) {
+        double s = 0;
+        for (int t : qset)
+            if (double f = tf(d, t); f && t % 16 == int(d % 16))
+                s += std::log((N64 - df[t] + 0.5) / (df[t] + 0.5)) * f * 2.2 / (f + 1.2);
+        CHECK(mscore[d] == doctest::Approx(s).epsilon(1e-4));
+    }
 }
 
 TEST_CASE("seer_threshold selects exactly the blocks above the threshold") {
