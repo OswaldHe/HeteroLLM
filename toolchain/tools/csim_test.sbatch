@@ -15,6 +15,8 @@ WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hl
 git -C "$ROOT" worktree add --detach "$WT" HEAD
 cd "$WT/toolchain" && make -j16 TAPA=1 build-tapa/heterollm_tests
 date
+# Optional RTL cosim: BITSTREAM_ENV=HETEROLLM_HMT_BITSTREAM BITSTREAM=$ROOT/kernels/hmt/hmt.xo
+[ -n "$BITSTREAM_ENV" ] && export "$BITSTREAM_ENV=$BITSTREAM"
 /usr/bin/time -v ./build-tapa/heterollm_tests -tc="$TC" --duration=true 2>&1 | grep -v "^\s*$"
 date
 git -C "$ROOT" worktree remove --force "$WT"

@@ -44,7 +44,7 @@ for W in $WORKLOADS; do
     seer_threshold) run seer_threshold seer_threshold seerattention/seer_threshold_top.xo head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000,indexer=fpga seq_len=16384,65536,262144 ;;
     bm25_rag)       run bm25_rag bm25_rag bm25/bm25_pre_top.xo top_k=16,indexer=fpga num_docs=25000,100000,400000 ;;
     bm25_manual)    run bm25_manual bm25_rag bm25/bm25-manual.xo top_k=16,variant=manual,indexer=fpga num_docs=2000,4000,8000 ;;
-    hmt)            run hmt hmt hmt/hmt.xo d_model=4096,d_key=128,segment_len=512,indexer=fpga num_memories=1024,4096,8192 ;;
+    hmt)            run hmt hmt hmt/hmt.xo d_model=4096,d_key=128,segment_len=512,indexer=fpga num_memories=64,128,256 ;;
     engram)         run engram engram deepseek_engram/engram.xo variant=deepseek,indexer=fpga tokens=4,8,16 ;;
     moe)            run moe moe moe/moe.xo resident=4,route_to_resident=1,indexer=fpga tokens=1,2 "map:prepare_mem=host,compute_rel+retrieval+apply_mem=df" ;;
     *) echo "unknown workload $W" ;;

@@ -2,6 +2,7 @@
 // (HIP=1), the U55C DeepSeek Engram kernel through TAPA (TAPA=1; csim unless
 // HETEROLLM_ENGRAM_BITSTREAM is set), and the GPU-FPGA plan of the paper.
 #include <cstdlib>
+#include <string>
 
 #include "doctest.h"
 #include "heterollm/runtime/devices.h"
@@ -87,7 +88,10 @@ TEST_CASE("hw: the U55C HMT recall kernel (cross attention + soft recall) matche
     const char* bit = std::getenv("HETEROLLM_HMT_BITSTREAM");
     runtime::Params p;
     p.num = {{"d_model", 4096}, {"d_key", 128}, {"segment_len", 4}};
-    const runtime::Env env = {{"num_memories", 1000}};
+    // RTL co-simulation of the float datapath (DSP primitive models) runs at tens of
+    // cycles per second: a small bank there; the structure does not depend on N.
+    const bool rtl = bit && std::string(bit).size() > 3 && std::string(bit).substr(std::string(bit).size() - 3) == ".xo";
+    const runtime::Env env = {{"num_memories", rtl ? 64 : 1000}};
     Pipeline ref = run("hmt", p, env, nullptr);
     tapa_df::install("u55c", bit ? bit : "");
     p.str["indexer"] = "fpga";
