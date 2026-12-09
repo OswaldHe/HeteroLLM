@@ -25,6 +25,7 @@
 #include <regex>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -132,8 +133,9 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     if (std::getenv("HETEROLLM_COSIM_VERBOSE"))
         std::fprintf(stderr, "timed_invoke: bookkeeping and simulation %.1f us, simulated %.3f us\n", wall, sim_ns * 1e-3);
-    if (sim_ns >= 0) SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
-    else std::fprintf(stderr, "timed_invoke: no simulated finish time under %s; stage time is wall time\n", dir.c_str());
+    if (sim_ns < 0)  // the simulator died (e.g. out of memory): no latency to report
+        throw std::runtime_error("RTL co-simulation of " + bitstream + " did not finish (no $finish in the xsim logs)");
+    SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
     return ns;
 }
 
