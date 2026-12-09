@@ -31,6 +31,8 @@ case "$KERNEL" in
   lserve-bound) XO=lserve/lserve_bound_top.xo;  ENV=HETEROLLM_LSERVE_BITSTREAM; TC="hw: the U55C LServe page*" ;;
   seer-thr) XO=seerattention/seer_threshold_top.xo; ENV=HETEROLLM_SEER_THRESHOLD_BITSTREAM; TC="hw: the U55C SeerAttention*" ;;
   dsa-hl)   XO=dsa_indexer/dsa_hl.xo;         ENV=HETEROLLM_DSA_HL_BITSTREAM; TC="hw: the U55C 64-head*" ;;
+  seer-topk-hl)      XO=seerattention/seer_topk_hl.xo;      ENV=HETEROLLM_SEER_TOPK_HL_BITSTREAM;      TC="hw: U55C SeerAttention HeteroLLM*" ;;
+  seer-threshold-hl) XO=seerattention/seer_threshold_hl.xo; ENV=HETEROLLM_SEER_THRESHOLD_HL_BITSTREAM; TC="hw: U55C SeerAttention HeteroLLM*" ;;
   hmt)      XO=hmt/hmt.xo;                    ENV=HETEROLLM_HMT_BITSTREAM;    TC="hw: the U55C HMT*" ;;
   engram)   XO=deepseek_engram/engram.xo;     ENV=HETEROLLM_ENGRAM_BITSTREAM; TC="hw: the U55C DeepSeek Engram*" ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;

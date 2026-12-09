@@ -233,6 +233,12 @@ using IntScoreTopK = Fused<GateIntScore, IntTopK>;
 using IntScoreThreshold = Fused<GateIntScore, IntThreshold>;
 
 #ifdef HETEROLLM_WITH_TAPA
+/// kernels/seerattention/seer_hl.h (HeteroLLM: resident keys, exact top-k / threshold);
+/// the default indexer="fpga" kernels of variant="int".
+std::shared_ptr<IntScoreTopK> make_fpga_seer_topk_hl(std::shared_ptr<GateIntScore> s, std::shared_ptr<IntTopK> r, size_t k);
+std::shared_ptr<IntScoreThreshold> make_fpga_seer_threshold_hl(std::shared_ptr<GateIntScore> s,
+                                                               std::shared_ptr<IntThreshold> r, int threshold);
+/// Manual-deployment kernels (fpga_kernel="manual"):
 /// kernels/seerattention/indexer_seer_token_budget.h (top-64 gate keys).
 std::shared_ptr<IntScoreTopK> make_fpga_seer_topk(std::shared_ptr<GateIntScore> s, std::shared_ptr<IntTopK> r, size_t k);
 /// kernels/seerattention/indexer_seer_threshold.h (score > threshold bitmaps).

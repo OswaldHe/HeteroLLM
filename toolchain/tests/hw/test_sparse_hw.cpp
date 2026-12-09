@@ -16,10 +16,10 @@ struct DeviceGuard {
     ~DeviceGuard() { UnifiedRuntime::get().reset(); }
 };
 
-Pipeline run(const std::string& name, runtime::Params p, const Plan* plan) {
+Pipeline run(const std::string& name, runtime::Params p, const Plan* plan, int64_t seq_len = 16384) {
     auto& e = runtime::Registry::get().at(name);
     Pipeline pipe = e.make(p);
-    e.example_inputs(pipe, {{"seq_len", 16384}}, 9, p);
+    e.example_inputs(pipe, {{"seq_len", seq_len}}, 9, p);
     if (plan) pipe.apply_plan(pipe.insert_transfers(*plan));
     pipe.read_memory();
     pipe.forward();
@@ -100,7 +100,7 @@ TEST_CASE("hw: the U55C SeerAttention kernels (variant=int) match their function
         const char* bit = std::getenv(name == "seer_topk" ? "HETEROLLM_SEER_TOPK_BITSTREAM" : "HETEROLLM_SEER_THRESHOLD_BITSTREAM");
         runtime::Params p;
         p.num = {{"d_gate", 128}, {"top_k", 32}};
-        p.str = {{"variant", "int"}};
+        p.str = {{"variant", "int"}, {"fpga_kernel", "manual"}};
         Pipeline ref = run(name, p, nullptr);
         tapa_df::install("u55c", bit ? bit : "");
         p.str["indexer"] = "fpga";
@@ -114,6 +114,34 @@ TEST_CASE("hw: the U55C SeerAttention kernels (variant=int) match their function
         CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
         CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
     }
+}
+
+TEST_CASE("hw: U55C SeerAttention HeteroLLM kernels (variant=int) match their functional definitions") {
+    runtime::register_library();
+    // 256 gate keys, and 261 (padding in the last channels); threshold 0 keeps about half.
+    for (int64_t seq_len : {int64_t(16384), int64_t(16384 + 5 * 64)})
+        for (std::string name : {"seer_topk", "seer_threshold"}) {
+            CAPTURE(name);
+            CAPTURE(seq_len);
+            DeviceGuard guard;
+            const char* bit = std::getenv(name == "seer_topk" ? "HETEROLLM_SEER_TOPK_HL_BITSTREAM"
+                                                              : "HETEROLLM_SEER_THRESHOLD_HL_BITSTREAM");
+            runtime::Params p;
+            p.num = {{"d_gate", 128}, {"top_k", 32}};
+            p.str = {{"variant", "int"}};
+            Pipeline ref = run(name, p, nullptr, seq_len);
+            tapa_df::install("u55c", bit ? bit : "");
+            p.str["indexer"] = "fpga";
+            Plan plan = ref.uniform_plan(Location::HOST);
+            plan.stages.erase("compute_rel");
+            plan.stages.erase("retrieval");
+            plan.stages["compute_rel+retrieval"] = Location::DF;
+            Pipeline f = run(name, p, &plan, seq_len);
+            CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+            CHECK(out_of<int32_t>(ref, "ret_index").size() > 0);
+            CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+            CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
+        }
 }
 
 TEST_CASE("hw: the U55C LServe page-bound kernel matches the functional definition") {

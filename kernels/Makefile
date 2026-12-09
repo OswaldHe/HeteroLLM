@@ -122,6 +122,22 @@ hls-u55c-dsa-hl: dsa_indexer/dsa_hl.xo
 xclbin-u55c-dsa-hl: dsa_indexer/dsa_hl.xo dsa_indexer/dsa_hl_link.cfg
 	$(VPP) --link --target hw --platform $(PLATFORM) --config dsa_indexer/dsa_hl_link.cfg --temp_dir dsa_indexer/_x.dsa_hl \
 		--log_dir dsa_indexer/_x.dsa_hl/logs --report_dir dsa_indexer/_x.dsa_hl/reports -o dsa_indexer/dsa_hl.xclbin $<
+
+# HeteroLLM SeerAttention topk indexer (seerattention/seer_hl.h): resident keys, 16 channels.
+seerattention/seer_topk_hl.xo: seerattention/seer_hl.h
+	$(TOOL) --work-dir seerattention/work.seer_topk_hl compile --top seer_topk_hl_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-seer-topk-hl: seerattention/seer_topk_hl.xo
+xclbin-u55c-seer-topk-hl: seerattention/seer_topk_hl.xo seerattention/seer_topk_hl_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config seerattention/seer_topk_hl_link.cfg --temp_dir seerattention/_x.seer_topk_hl \
+		--log_dir seerattention/_x.seer_topk_hl/logs --report_dir seerattention/_x.seer_topk_hl/reports -o seerattention/seer_topk_hl.xclbin $<
+
+# HeteroLLM SeerAttention threshold indexer (seerattention/seer_hl.h): resident keys, 16 channels.
+seerattention/seer_threshold_hl.xo: seerattention/seer_hl.h
+	$(TOOL) --work-dir seerattention/work.seer_threshold_hl compile --top seer_threshold_hl_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-seer-threshold-hl: seerattention/seer_threshold_hl.xo
+xclbin-u55c-seer-threshold-hl: seerattention/seer_threshold_hl.xo seerattention/seer_threshold_hl_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config seerattention/seer_threshold_hl_link.cfg --temp_dir seerattention/_x.seer_threshold_hl \
+		--log_dir seerattention/_x.seer_threshold_hl/logs --report_dir seerattention/_x.seer_threshold_hl/reports -o seerattention/seer_threshold_hl.xclbin $<
 hls-u55c-hmt: hmt/hmt.xo
 hmt/hmt.xo: hmt/hmt_recall.h
 	$(TOOL) --work-dir hmt/work.xo_hmt compile --top hmt_recall_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@

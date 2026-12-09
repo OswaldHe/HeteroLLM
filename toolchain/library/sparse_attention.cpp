@@ -272,7 +272,9 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
                 auto sel = std::make_shared<IntThreshold>(static_cast<float>(t) + 1.0f);  // integer score > t
                 if (indexer == "fpga") {
 #ifdef HETEROLLM_WITH_TAPA
-                    return compose_pipe(quant, make_fpga_seer_threshold(score, sel, t), app);
+                    if (p.gets("fpga_kernel", "hl") == "manual")
+                        return compose_pipe(quant, make_fpga_seer_threshold(score, sel, t), app);
+                    return compose_pipe(quant, make_fpga_seer_threshold_hl(score, sel, t), app);
 #else
                     throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
 #endif
@@ -283,7 +285,8 @@ runtime::PipelineEntry make_entry(const std::string& name, bool threshold) {
             auto sel = std::make_shared<IntTopK>(k);
             if (indexer == "fpga") {
 #ifdef HETEROLLM_WITH_TAPA
-                return compose_pipe(quant, make_fpga_seer_topk(score, sel, k), app);
+                if (p.gets("fpga_kernel", "hl") == "manual") return compose_pipe(quant, make_fpga_seer_topk(score, sel, k), app);
+                return compose_pipe(quant, make_fpga_seer_topk_hl(score, sel, k), app);
 #else
                 throw NotImplementedError("seer: indexer=fpga needs a build with TAPA=1");
 #endif
