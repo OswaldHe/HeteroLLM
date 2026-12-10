@@ -33,11 +33,13 @@ W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not colli
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
+FP=$R/floorplan_$KERNEL.json  # per-kernel cell pre-assignments, if any
+[ -f "$FP" ] || FP=$R/floorplan_config.json
 cd "$W"
 set -x
 date
 rapidstream-tapaopt -j 8 --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
-  --device-config "$R/u55c_device.json" --floorplan-config "$R/floorplan_config.json" \
+  --device-config "$R/u55c_device.json" --floorplan-config "$FP" \
   --pipeline-config "$R/pipeline_config.json" --run-impl --implementation-config "$R/impl_config.json" \
   --connectivity-ini "$W/link.ini"
 date
