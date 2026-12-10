@@ -153,15 +153,52 @@ template <typename T, uint64_t S> void mix_(Hash& h, const tapa::read_write_mmap
     mix_channels_<tapa::read_write_mmaps<T, S>, S>(h, m);
 }
 template <typename T> void mix(Hash& h, const T& v) { mix_(h, v, exact_rank{}); }
+
+/// Output buffers of a call (write-only and read-write mmaps), saved after its RTL
+/// simulation and restored for a repeat of the call.
+using Outputs = std::vector<std::string>;
+template <typename T> void save_(Outputs&, const T&, any_rank) {}
+template <typename T> void load_(const Outputs&, size_t&, const T&, any_rank) {}
+template <typename M> void save_mmap_(Outputs& o, const M& m) {
+    o.emplace_back(reinterpret_cast<const char*>(m.get()), m.size() * sizeof(*m.get()));
+}
+template <typename M> void load_mmap_(const Outputs& o, size_t& i, const M& m) {
+    std::memcpy(m.get(), o.at(i).data(), o.at(i).size());
+    ++i;
+}
+template <typename T> void save_(Outputs& o, const tapa::write_only_mmap<T>& m, exact_rank) { save_mmap_(o, m); }
+template <typename T> void save_(Outputs& o, const tapa::read_write_mmap<T>& m, exact_rank) { save_mmap_(o, m); }
+template <typename T> void load_(const Outputs& o, size_t& i, const tapa::write_only_mmap<T>& m, exact_rank) { load_mmap_(o, i, m); }
+template <typename T> void load_(const Outputs& o, size_t& i, const tapa::read_write_mmap<T>& m, exact_rank) { load_mmap_(o, i, m); }
+template <typename M, uint64_t S> void save_channels_(Outputs& o, M c) {
+    for (uint64_t k = 0; k < S; ++k) save_mmap_(o, c[static_cast<int>(k)]);
+}
+template <typename M, uint64_t S> void load_channels_(const Outputs& o, size_t& i, M c) {
+    for (uint64_t k = 0; k < S; ++k) load_mmap_(o, i, c[static_cast<int>(k)]);
+}
+template <typename T, uint64_t S> void save_(Outputs& o, const tapa::write_only_mmaps<T, S>& m, exact_rank) {
+    save_channels_<tapa::write_only_mmaps<T, S>, S>(o, m);
+}
+template <typename T, uint64_t S> void save_(Outputs& o, const tapa::read_write_mmaps<T, S>& m, exact_rank) {
+    save_channels_<tapa::read_write_mmaps<T, S>, S>(o, m);
+}
+template <typename T, uint64_t S> void load_(const Outputs& o, size_t& i, const tapa::write_only_mmaps<T, S>& m, exact_rank) {
+    load_channels_<tapa::write_only_mmaps<T, S>, S>(o, i, m);
+}
+template <typename T, uint64_t S> void load_(const Outputs& o, size_t& i, const tapa::read_write_mmaps<T, S>& m, exact_rank) {
+    load_channels_<tapa::read_write_mmaps<T, S>, S>(o, i, m);
+}
+template <typename T> void save(Outputs& o, const T& v) { save_(o, v, exact_rank{}); }
+template <typename T> void load(const Outputs& o, size_t& i, const T& v) { load_(o, i, v, exact_rank{}); }
 }  // namespace cosim_key
 
 /// tapa::invoke that, for an RTL co-simulation (".xo"), reports the simulated
 /// kernel time (from the xsim log) plus the launch overhead to SimClock in
 /// place of the simulation's wall time (see heterollm::SimClock). The xsim work
 /// directory is kept when HETEROLLM_KEEP_XOSIM is set. A call whose key (bitstream,
-/// scalars, input buffer contents) was simulated before runs as software simulation
-/// and is charged the same simulated time (HETEROLLM_COSIM_NO_CACHE: always simulate),
-/// so profiles take warm medians over repeats for one RTL simulation per input.
+/// scalars, input buffer contents) was simulated before gets that simulation's outputs
+/// and simulated time without simulating again (HETEROLLM_COSIM_NO_CACHE: always
+/// simulate), so profiles take warm medians over repeats for one RTL simulation per input.
 template <typename F, typename... Args>
 int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     if (!is_xo(bitstream)) {
@@ -180,19 +217,24 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     // Everything from here on (work-directory setup, simulation, log parsing,
     // cleanup) is cosim bookkeeping, replaced by the simulated kernel time.
     const auto t0 = std::chrono::steady_clock::now();
-    static std::map<std::pair<std::string, uint64_t>, double> simulated_us;  // kernel time per call key
+    struct Simulated {
+        double us;                    // kernel time at the achieved clock
+        cosim_key::Outputs outputs;  // the call's output buffers
+    };
+    static std::map<std::pair<std::string, uint64_t>, Simulated> simulated;  // per call key
     const bool cache = !std::getenv("HETEROLLM_COSIM_NO_CACHE");
     std::pair<std::string, uint64_t> key{bitstream, 0};
     if (cache) {
         cosim_key::Hash h;
         (cosim_key::mix(h, args), ...);
         key.second = h.h;
-        const auto it = simulated_us.find(key);
-        if (it != simulated_us.end()) {
-            const int64_t ns = tapa::invoke(std::forward<F>(f), std::string(), std::forward<Args>(args)...);
+        const auto it = simulated.find(key);
+        if (it != simulated.end()) {
+            size_t i = 0;
+            (cosim_key::load(it->second.outputs, i, args), ...);
             const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
-            SimClock::add(wall, it->second + cosim_launch_us());
-            return ns;
+            SimClock::add(wall, it->second.us + cosim_launch_us());
+            return static_cast<int64_t>(it->second.us * 1e3);
         }
     }
     static int run = 0;
@@ -211,7 +253,12 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
                      wall, sim_ns * 1e-3, cosim_clock_scale());
     if (sim_ns < 0)  // the simulator died (e.g. out of memory): no latency to report
         throw std::runtime_error("RTL co-simulation of " + bitstream + " did not finish (no $finish in the xsim logs)");
-    if (cache) simulated_us[key] = sim_ns * 1e-3 * cosim_clock_scale();
+    if (cache) {
+        Simulated& e = simulated[key];
+        e.us = sim_ns * 1e-3 * cosim_clock_scale();
+        e.outputs.clear();
+        (cosim_key::save(e.outputs, args), ...);
+    }
     SimClock::add(wall, sim_ns * 1e-3 * cosim_clock_scale() + cosim_launch_us());
     return ns;
 }
