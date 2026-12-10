@@ -16,6 +16,10 @@ git -C "$ROOT" worktree add --detach "$WT" HEAD
 cd "$WT/toolchain" && make -j16 TAPA=1 build-tapa/heterollm_tests
 date
 # Optional RTL cosim: BITSTREAM_ENV=HETEROLLM_HMT_BITSTREAM BITSTREAM=$ROOT/kernels/hmt/hmt.xo
+# (float operators as behavioral models, tools/sim_float_models.py; FLOAT_IP=1 keeps the IP)
+if [ -n "$BITSTREAM_ENV" ] && [ -z "$FLOAT_IP" ] && [ "${BITSTREAM%.xo}" != "$BITSTREAM" ]; then
+  python3 "$WT/toolchain/tools/sim_float_models.py" "$BITSTREAM" "$WT/sim.xo" && BITSTREAM=$WT/sim.xo
+fi
 [ -n "$BITSTREAM_ENV" ] && export "$BITSTREAM_ENV=$BITSTREAM"
 /usr/bin/time -v ./build-tapa/heterollm_tests -tc="$TC" --duration=true 2>&1 | grep -v "^\s*$"
 date
