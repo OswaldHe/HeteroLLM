@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <set>
+#include <string>
 
 #include "doctest.h"
 #include "dsa.h"
@@ -95,7 +96,10 @@ TEST_CASE("hw: the U55C 64-head indexer (indexer_hl) selects exactly the functio
     runtime::register_library();
     DeviceGuard guard;
     const char* bit = std::getenv("HETEROLLM_DSA_HL_BITSTREAM");
-    runtime::Env env{{"seq_len", 8190}, {"batch", 1}};  // not a multiple of 4: padding keys
+    // Not a multiple of 4 (padding keys). Under RTL co-simulation the head-sum float
+    // units simulate slowly: the smallest length a top-2048 needs.
+    const bool rtl = bit && std::string(bit).size() > 3 && std::string(bit).substr(std::string(bit).size() - 3) == ".xo";
+    runtime::Env env{{"seq_len", rtl ? 2050 : 8190}, {"batch", 1}};
     auto p = dsa_params("separate");
     p.num["index_heads"] = 64;
     Pipeline ref = run(p, env, nullptr);
