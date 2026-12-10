@@ -126,6 +126,9 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
         SimClock::add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(), 0.0);
         return ns;
     }
+    // An untimed run (HETEROLLM_COSIM_SETTLE, e.g. the profiler's settling forward):
+    // software simulation gives the same results without the RTL simulation's cost.
+    if (std::getenv("HETEROLLM_COSIM_SETTLE")) return tapa::invoke(std::forward<F>(f), std::string(), std::forward<Args>(args)...);
     // Everything from here on (work-directory setup, simulation, log parsing,
     // cleanup) is cosim bookkeeping, replaced by the simulated kernel time.
     const auto t0 = std::chrono::steady_clock::now();
