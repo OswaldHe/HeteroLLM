@@ -36,6 +36,11 @@ OUT=$ROOT/toolchain/python/heterollm/profiles/measured
 set -x
 hostname; date
 /opt/public/util/xrt_device_info 2>/dev/null || xbutil examine 2>/dev/null | head -30
+# The allocated U55C is the one XRT device this job may open (the node's other boards belong
+# to other jobs: "Operation not permitted"); the runtime and xbutil use its index / BDF.
+DEV=$(/opt/public/util/xrt_device_info 2>/dev/null | awk '/^Device [0-9]+:/{d=$2; sub(":", "", d)} /name: xilinx_u55c/{print d; exit}')
+export HETEROLLM_XRT_DEVICE=${HETEROLLM_XRT_DEVICE:-${DEV:-0}}
+echo "XRT device $HETEROLLM_XRT_DEVICE"
 rocm-smi --showproductname | grep -i series
 # Build from a snapshot of HEAD (edits while the job waits in the queue cannot break it).
 WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hlonboard.$SLURM_JOB_ID
