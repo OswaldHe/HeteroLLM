@@ -1,8 +1,10 @@
 TOOL=tapa
+# HLS headers of the loaded release (toolchain/tools/xilinx_env.sh sets HLS_INCLUDE)
+HLS_INCLUDE ?= /mnt/software/xilinx/Vitis/2024.2/include
 HIP_TOOL=hipcc
 ROCM_LIB=/opt/rocm/lib
 TOP=indexer_top
-FLAGS=-std=c++17 -Wno-attributes -Wno-unknown-pragmas -Wno-unused-label -isystem /home/oswaldhe/.rapidstream-tapa/usr/include -isystem /mnt/software/xilinx/Vitis_HLS/2023.2/include 
+FLAGS=-std=c++17 -Wno-attributes -Wno-unknown-pragmas -Wno-unused-label -isystem /home/oswaldhe/.rapidstream-tapa/usr/include -isystem $(HLS_INCLUDE) 
 LINK_OPS=-L /home/oswaldhe/.rapidstream-tapa/usr/lib -Wl,-rpath,/home/oswaldhe/.rapidstream-tapa/usr/lib -ltapa -lcontext -lfrt -lglog -lgflags -lOpenCL -ltinyxml2 -lyaml-cpp -lthread -L$(ROCM_LIB) -lrocblas
 
 

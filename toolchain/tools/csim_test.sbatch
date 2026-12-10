@@ -11,6 +11,7 @@
 #SBATCH -o toolchain/build/csim/%x.%j.out
 set -eo pipefail
 ROOT=$(pwd)
+source "$ROOT/toolchain/tools/xilinx_env.sh"  # XILINX_HLS_VERSION (default 2024.2)
 WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hlcsim.$SLURM_JOB_ID
 git -C "$ROOT" worktree add --detach "$WT" HEAD
 cd "$WT/toolchain" && make -j16 TAPA=1 build-tapa/heterollm_tests

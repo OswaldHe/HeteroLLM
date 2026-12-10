@@ -18,12 +18,7 @@
 #SBATCH -o toolchain/build/cosim/%x.%j.out
 set -o pipefail
 ROOT=$(pwd)
-source /etc/profile.d/lmod.sh 2>/dev/null || true
-module unload gurobi 2>/dev/null || true
-unset GRB_LICENSE_FILE GUROBI_HOME
-module load xilinx/vivado/2023.2 2>/dev/null || true
-export PATH=$HOME/.rapidstream-tapa/usr/bin:/mnt/software/xilinx/Vitis/2023.2/bin:$PATH
-source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1 || true
+source "$ROOT/toolchain/tools/xilinx_env.sh"  # XILINX_HLS_VERSION (default 2024.2)
 PY=$HOME/miniconda3/bin/python
 OUT=$ROOT/toolchain/python/heterollm/profiles/measured
 K=$ROOT/kernels

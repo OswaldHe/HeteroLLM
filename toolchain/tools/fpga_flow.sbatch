@@ -17,14 +17,7 @@
 #SBATCH -o toolchain/build/fpga_flow/%x.%j.out
 set -eo pipefail
 ROOT=$(pwd)
-source /etc/profile.d/lmod.sh 2>/dev/null || true
-# A loaded gurobi module (GRB_LICENSE_FILE) makes Vivado's placer fail to open
-# that license with its embedded solver ("Place 30-74 Invalid exception").
-module unload gurobi 2>/dev/null || true
-unset GRB_LICENSE_FILE GUROBI_HOME
-module load xilinx/vivado/2023.2 2>/dev/null || true
-export PATH=$HOME/.rapidstream-tapa/usr/bin:/mnt/software/xilinx/Vitis/2023.2/bin:$PATH
-source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1 || true
+source "$ROOT/toolchain/tools/xilinx_env.sh"  # XILINX_HLS_VERSION / XILINX_VERSION (HLS / link)
 export PLATFORM_REPO_PATHS=/opt/xilinx/platforms:/mnt/nas0/software/Xilinx/platforms
 set -x
 date
@@ -51,6 +44,7 @@ cd "$WT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
 git -C "$ROOT" worktree remove --force "$WT"
 fi
 date
+xilinx_tools impl
 cd "$ROOT/kernels" && make xclbin-u55c-$KERNEL
 date
 ls -la "$ROOT/kernels/${XO%.xo}."*

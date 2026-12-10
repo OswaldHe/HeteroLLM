@@ -13,12 +13,7 @@
 #SBATCH -o toolchain/build/fpga_flow/%x.%j.out
 set -eo pipefail
 ROOT=$(pwd)
-source /etc/profile.d/lmod.sh 2>/dev/null || true
-module unload gurobi 2>/dev/null || true
-unset GRB_LICENSE_FILE GUROBI_HOME
-module load xilinx/vivado/2023.2 2>/dev/null || true
-export PATH=$HOME/.rapidstream:$HOME/.rapidstream-tapa/usr/bin:/mnt/software/xilinx/Vitis/2023.2/bin:$PATH
-source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1 || true
+source "$ROOT/toolchain/tools/xilinx_env.sh"  # XILINX_HLS_VERSION / XILINX_VERSION (HLS / implementation)
 export PLATFORM_REPO_PATHS=/opt/xilinx/platforms:/mnt/nas0/software/Xilinx/platforms
 case "$KERNEL" in
   engram) XO=deepseek_engram/engram.xo; CFG=deepseek_engram/engram_link.cfg; OUT=deepseek_engram/engram.xclbin ;;
@@ -28,6 +23,7 @@ case "$KERNEL" in
 esac
 # HLS=1: regenerate the .xo first (make hls-u55c-$KERNEL).
 [ -n "$HLS" ] && (cd "$ROOT/kernels" && make hls-u55c-$KERNEL)
+xilinx_tools impl
 R=$ROOT/kernels/rapidstream
 W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not collide
 rm -rf "$W" && mkdir -p "$W"
