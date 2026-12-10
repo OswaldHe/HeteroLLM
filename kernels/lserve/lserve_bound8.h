@@ -1,0 +1,215 @@
+#ifndef __LSERVE_BOUND8_H__
+#define __LSERVE_BOUND8_H__
+
+// HeteroLLM LServe indexer, int8 variant (precision=int8): page upper bound on on-chip int8
+// page min/max, plus top-k pages.
+//
+//   q8 = q16 >> sq, min8/max8 = min16/max16 >> s_p   (power-of-two scale per vector / page)
+//   bound(p) = sum_d q8_d * (q8_d >= 0 ? max8_{p,d} : min8_{p,d})   (= sum_d max(q8 min8, q8 max8))
+//   score(p) = ldexp(float(bound(p)), s_p)   (exact: |bound| < 2^22; the definition's
+//                                             ldexp(., s_p - sq) orders the same)
+//
+// Page p belongs to channel p % L8_CH at local index p / L8_CH. Each channel keeps its pages
+// resident in on-chip memory across calls (URAM: four 512-bit lines per page, min dims 0-63,
+// min 64-127, max 0-63, max 64-127; BRAM: the shift), up to L8_MAX_PPC pages per channel
+// (65536 pages, 1M tokens at 16 tokens per page). A call first reloads the pages from local
+// index reload_from on (from HBM records of L8_REC lines: the four lines plus a line whose
+// lane 0 is the shift), normally the last page in decoding, then scores every page, one page
+// per cycle per channel. The query (128 int8) arrives in 16 scalar arguments of 8 lanes.
+// Each channel keeps the top-k of its pages in a sorted insertion network (one key per
+// cycle); a final network merges the 16 lists. Keys order by (score desc, page id asc), so
+// ties resolve to the lower page id like the functional definition; ids are written best first.
+
+#include <tapa.h>
+#include <ap_int.h>
+#include <cstdint>
+
+constexpr int L8_DIM = 128;
+constexpr int L8_LANES = 64;  // int8 per 512-bit line
+constexpr int L8_HALF = L8_DIM / L8_LANES;  // 2 lines per vector
+constexpr int L8_REC = 2 * L8_HALF + 1;     // HBM record: min lo/hi, max lo/hi, shift line
+constexpr int L8_CH = 16;
+constexpr int L8_TOP_K = 64;
+constexpr int L8_MAX_PPC = 4096;            // resident pages per channel
+
+using l8_line = tapa::vec_t<ap_int<8>, L8_LANES>;
+using l8_qvec = tapa::vec_t<ap_int<8>, L8_DIM>;
+
+// Orderable key: higher score first, then lower page id.
+inline ap_uint<64> l8_key(float score, int id) {
+#pragma HLS inline
+    ap_uint<32> bits = tapa::bit_cast<ap_uint<32>>(score);
+    ap_uint<32> ord = bits[31] ? ap_uint<32>(~bits) : ap_uint<32>(bits | ap_uint<32>(0x80000000u));
+    return (ap_uint<64>(ord) << 32) | ap_uint<64>(ap_uint<32>(~ap_uint<32>(id)));
+}
+
+inline void l8_insert(ap_uint<64> keys[L8_TOP_K], ap_uint<64> key) {
+#pragma HLS inline
+    bool gt[L8_TOP_K];
+#pragma HLS array_partition variable=gt complete
+    for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS unroll
+        gt[s] = key > keys[s];
+    }
+    for (int s = L8_TOP_K - 1; s >= 0; --s) {
+#pragma HLS unroll
+        if (gt[s]) keys[s] = (s == 0 || !gt[s - 1]) ? key : keys[s - 1];
+    }
+}
+
+// The query from 16 scalars of 8 int8 lanes (lane j of q<i> is dimension 8 i + j), to every channel.
+void l8_query(ap_uint<64> q0, ap_uint<64> q1, ap_uint<64> q2, ap_uint<64> q3, ap_uint<64> q4, ap_uint<64> q5,
+              ap_uint<64> q6, ap_uint<64> q7, ap_uint<64> q8, ap_uint<64> q9, ap_uint<64> q10, ap_uint<64> q11,
+              ap_uint<64> q12, ap_uint<64> q13, ap_uint<64> q14, ap_uint<64> q15, tapa::ostreams<l8_qvec, L8_CH>& out) {
+    const ap_uint<64> w[16] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15};
+    l8_qvec q;
+    for (int i = 0; i < 16; ++i) {
+#pragma HLS unroll
+        for (int j = 0; j < 8; ++j) {
+#pragma HLS unroll
+            q[i * 8 + j] = ap_int<8>(w[i](8 * j + 7, 8 * j));
+        }
+    }
+    for (int c = 0; c < L8_CH; ++c) {
+#pragma HLS unroll
+        out[c].write(q);
+    }
+}
+
+// Page records [reload_from, pages_per_ch) of one channel, from HBM.
+void l8_read_pages(const int pages_per_ch, const int reload_from, tapa::async_mmap<l8_line>& page_mem,
+                   tapa::ostream<l8_line>& page_out) {
+    const int first = reload_from * L8_REC, total = pages_per_ch * L8_REC;
+    for (int i_req = first, i_resp = first; i_resp < total;) {
+#pragma HLS pipeline II=1
+        if ((i_req < total) & !page_mem.read_addr.full()) {
+            page_mem.read_addr.try_write(i_req);
+            ++i_req;
+        }
+        if (!page_mem.read_data.empty()) {
+            l8_line line;
+            page_mem.read_data.try_read(line);
+            page_out.write(line);
+            ++i_resp;
+        }
+    }
+}
+
+// One channel (a template per channel: each instance owns its resident pages): reload the
+// changed pages, then score all, one page per cycle, into the channel's top-k.
+template <int CH>
+void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, tapa::istream<l8_qvec>& q_in,
+             tapa::istream<l8_line>& page_in, tapa::ostream<ap_uint<64>>& cand_out) {
+    static l8_line min_lo[L8_MAX_PPC], min_hi[L8_MAX_PPC], max_lo[L8_MAX_PPC], max_hi[L8_MAX_PPC];
+#pragma HLS bind_storage variable=min_lo type=ram_2p impl=uram
+#pragma HLS bind_storage variable=min_hi type=ram_2p impl=uram
+#pragma HLS bind_storage variable=max_lo type=ram_2p impl=uram
+#pragma HLS bind_storage variable=max_hi type=ram_2p impl=uram
+    static ap_uint<8> shift[L8_MAX_PPC];
+    const l8_qvec q = q_in.read();
+    // Reload the changed pages (records of L8_REC lines).
+    l8_line rec[L8_REC];
+#pragma HLS array_partition variable=rec complete
+    for (int i = 0; i < (pages_per_ch - reload_from) * L8_REC; ++i) {
+#pragma HLS pipeline II=1
+        const int k = i % L8_REC, p = reload_from + i / L8_REC;
+        rec[k] = page_in.read();
+        if (k == L8_REC - 1) {
+            min_lo[p] = rec[0];
+            min_hi[p] = rec[1];
+            max_lo[p] = rec[2];
+            max_hi[p] = rec[3];
+            shift[p] = ap_uint<8>(rec[4][0]);
+        }
+    }
+    ap_uint<64> keys[L8_TOP_K];
+#pragma HLS array_partition variable=keys complete
+    for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS unroll
+        keys[s] = 0;
+    }
+    const int real = n_pages > CH ? (n_pages - CH + L8_CH - 1) / L8_CH : 0;
+    for (int p = 0; p < real; ++p) {
+#pragma HLS pipeline II=1
+        const l8_line mnl = min_lo[p], mnh = min_hi[p], mxl = max_lo[p], mxh = max_hi[p];
+        ap_int<32> bound = 0;
+        for (int d = 0; d < L8_DIM; ++d) {
+#pragma HLS unroll
+            const ap_int<8> qd = q[d];
+            const ap_int<8> sel = qd >= 0 ? (d < L8_LANES ? mxl[d] : mxh[d - L8_LANES])
+                                          : (d < L8_LANES ? mnl[d] : mnh[d - L8_LANES]);
+            bound += ap_int<16>(qd * sel);
+        }
+        float sc = static_cast<float>(bound.to_int());
+        if (bound != 0) {
+            ap_uint<32> b = tapa::bit_cast<ap_uint<32>>(sc);
+            b(30, 23) = b(30, 23) + shift[p];
+            sc = tapa::bit_cast<float>(b);
+        }
+        l8_insert(keys, l8_key(sc, p * L8_CH + CH));
+    }
+    for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS pipeline II=1
+        cand_out.write(keys[s]);
+    }
+}
+
+// Final top-k over the channels' lists (keys carry global page ids).
+void l8_topk(tapa::istreams<ap_uint<64>, L8_CH>& cand_in, tapa::ostream<int>& id_out) {
+    ap_uint<64> keys[L8_TOP_K];
+#pragma HLS array_partition variable=keys complete
+    for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS unroll
+        keys[s] = 0;
+    }
+    for (int c = 0; c < L8_CH; ++c) {
+        for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS pipeline II=1
+            const ap_uint<64> key = cand_in[c].read();
+            if (key != 0) l8_insert(keys, key);
+        }
+    }
+    for (int s = 0; s < L8_TOP_K; ++s) {
+#pragma HLS pipeline II=1
+        id_out.write(keys[s] == 0 ? -1 : int(ap_uint<32>(~ap_uint<32>(keys[s](31, 0)))));
+    }
+}
+
+void l8_write_ids(tapa::async_mmap<int>& id_mem, tapa::istream<int>& id_in) {
+    for (int i_req = 0, i_resp = 0; i_resp < L8_TOP_K;) {
+#pragma HLS pipeline II=1 style=stp
+        if ((i_req < L8_TOP_K) & !id_in.empty() & !id_mem.write_addr.full() & !id_mem.write_data.full()) {
+            id_mem.write_addr.try_write(i_req);
+            int v;
+            id_in.try_read(v);
+            id_mem.write_data.try_write(v);
+            ++i_req;
+        }
+        bool ok = false;
+        auto resp = id_mem.write_resp.read(ok);
+        if (ok) i_resp += unsigned(resp) + 1;
+    }
+}
+
+#define L8_CORE(c)                                                                                         \
+    .invoke<tapa::join>(l8_read_pages, pages_per_ch, reload_from, page_mem[c], page_fifo[c])               \
+        .invoke<tapa::join>(l8_core<c>, n_pages, pages_per_ch, reload_from, q_fifo[c], page_fifo[c], cand_fifo[c])
+
+void lserve_bound8_top(const int n_pages, const int pages_per_ch, const int reload_from, ap_uint<64> q0,
+                       ap_uint<64> q1, ap_uint<64> q2, ap_uint<64> q3, ap_uint<64> q4, ap_uint<64> q5, ap_uint<64> q6,
+                       ap_uint<64> q7, ap_uint<64> q8, ap_uint<64> q9, ap_uint<64> q10, ap_uint<64> q11, ap_uint<64> q12,
+                       ap_uint<64> q13, ap_uint<64> q14, ap_uint<64> q15, tapa::mmaps<l8_line, L8_CH> page_mem,
+                       tapa::mmap<int> topk_id_mem) {
+    tapa::streams<l8_qvec, L8_CH> q_fifo("q_fifo");
+    tapa::streams<l8_line, L8_CH, 16> page_fifo("page_fifo");
+    tapa::streams<ap_uint<64>, L8_CH, L8_TOP_K> cand_fifo("cand_fifo");
+    tapa::stream<int> ids("ids");
+    tapa::task()
+        .invoke<tapa::join>(l8_query, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q_fifo)
+        L8_CORE(0) L8_CORE(1) L8_CORE(2) L8_CORE(3) L8_CORE(4) L8_CORE(5) L8_CORE(6) L8_CORE(7)
+        L8_CORE(8) L8_CORE(9) L8_CORE(10) L8_CORE(11) L8_CORE(12) L8_CORE(13) L8_CORE(14) L8_CORE(15)
+        .invoke<tapa::join>(l8_topk, cand_fifo, ids)
+        .invoke<tapa::join>(l8_write_ids, topk_id_mem, ids);
+}
+
+#endif  // __LSERVE_BOUND8_H__

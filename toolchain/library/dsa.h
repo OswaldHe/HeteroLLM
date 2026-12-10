@@ -39,18 +39,6 @@ struct Config {
     bool int8() const { return precision == "int8"; }
 };
 
-/// precision=int8: the shift s of a vector v (int16): the smallest s >= 0 with every
-/// v >> s (arithmetic) in [-128, 127]; v8 = v >> s.
-inline int int8_shift(const int16_t* v, size_t n) {
-    int m = 0;
-    for (size_t i = 0; i < n; ++i) m = std::max(m, std::abs(static_cast<int>(v[i])));
-    int s = 0;
-    while ((m >> s) > 127) ++s;
-    return s;
-}
-inline void int8_quantize(const int16_t* v, size_t n, int s, int8_t* out) {
-    for (size_t i = 0; i < n; ++i) out[i] = static_cast<int8_t>(v[i] >> s);
-}
 /// Fixed-point head weights W_h = round(w_h 2^(sq_h + F)) with F (returned, in [-30, 60]) the
 /// largest that keeps every |W_h| below 2^23. Scores are then
 /// ldexp(float(sum_h W_h max(q8_h . k8_t, 0)), s_t - F).

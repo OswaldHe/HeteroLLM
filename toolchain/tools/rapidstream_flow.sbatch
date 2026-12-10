@@ -23,6 +23,7 @@ case "$KERNEL" in
   seer-topk-hl) XO=seerattention/seer_topk_hl.xo; CFG=seerattention/seer_topk_hl_link.cfg; OUT=seerattention/seer_topk_hl.xclbin ;;
   seer-threshold-hl) XO=seerattention/seer_threshold_hl.xo; CFG=seerattention/seer_threshold_hl_link.cfg; OUT=seerattention/seer_threshold_hl.xclbin ;;
   lserve) XO=lserve/lserve_bound_top.xo; CFG=lserve/lserve_bound_link.cfg;  OUT=lserve/lserve_bound_top.xclbin ;;
+  lserve8) XO=lserve/lserve_bound8.xo;  CFG=lserve/lserve_bound8_link.cfg;  OUT=lserve/lserve_bound8.xclbin ;;
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac

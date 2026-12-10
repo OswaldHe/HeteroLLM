@@ -47,18 +47,25 @@ private:
 };
 
 /// LServe page bound sum_d max(q_d min_d, q_d max_d) on int16 data (exact int64), as float.
+/// precision=int8: the query and each page's [min; max] scaled by a power of two into int8
+/// (int8_shift: sq, s_p), bound8 = sum_d max(q8_d min8_d, q8_d max8_d) (exact), score =
+/// ldexp(float(bound8), s_p - sq) (the U55C int8 kernel, pages resident on chip).
 class MinMaxScore : public ComputeRel<PageMinMax, AttnQuery, PageScore> {
 public:
-    MinMaxScore() {  // the int16 query (field 1)
-        HETEROLLM_NATIVE_DENSE();
+    explicit MinMaxScore(bool int8 = false) : int8_(int8) {  // the int16 query (field 1)
+        if (!int8) HETEROLLM_NATIVE_DENSE();  // the GPU kernel computes the int16 bound
         declare_input_fields<AttnQuery>(2);
     }
+    bool int8() const { return int8_; }
 
 protected:
     void run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, PageScore& s) override;
 #ifdef HETEROLLM_WITH_HIP
     void run_dense_kernel(const PageMinMax& idx, const AttnQuery& q, PageScore& s) override;
 #endif
+
+private:
+    bool int8_;
 };
 
 using PageTopK = TopKRetrieval<PageScore, BlockIds>;

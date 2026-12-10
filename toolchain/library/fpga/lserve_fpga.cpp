@@ -316,8 +316,12 @@ std::shared_ptr<MaxDotTopK> make_fpga_lserve_maxdot(std::shared_ptr<PageMaxDot> 
     return std::make_shared<FpgaLServeMaxDot>(std::move(score), std::move(topk), top_k);
 }
 
+std::shared_ptr<BoundTopK> make_fpga_lserve8(std::shared_ptr<MinMaxScore> score, std::shared_ptr<PageTopK> topk,
+                                             size_t top_k);
+
 std::shared_ptr<BoundTopK> make_fpga_lserve(std::shared_ptr<MinMaxScore> score, std::shared_ptr<PageTopK> topk,
                                             size_t top_k) {
+    if (score->int8()) return make_fpga_lserve8(std::move(score), std::move(topk), top_k);  // pages on chip
     return std::make_shared<FpgaLServe>(std::move(score), std::move(topk), top_k);
 }
 

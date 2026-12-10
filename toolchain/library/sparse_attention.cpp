@@ -45,6 +45,19 @@ void MinMaxScore::run_ref_kernel(const PageMinMax& idx, const AttnQuery& q, Page
     const int16_t* mm = idx.data(here());
     const int16_t* qv = q.field_data<int16_t>(1, here());
     float* out = s.data(here());
+    if (int8_) {
+        const int sq = int8_shift(qv, D);
+        std::vector<int8_t> q8(D), m8(2 * D);
+        int8_quantize(qv, D, sq, q8.data());
+        for (size_t p = 0; p < P; ++p) {
+            const int sp = int8_shift(mm + p * 2 * D, 2 * D);
+            int8_quantize(mm + p * 2 * D, 2 * D, sp, m8.data());
+            int32_t bound = 0;
+            for (size_t d = 0; d < D; ++d) bound += std::max(q8[d] * m8[d], q8[d] * m8[D + d]);
+            out[p] = std::ldexp(static_cast<float>(bound), sp - sq);
+        }
+        return;
+    }
     for (size_t p = 0; p < P; ++p) {
         int64_t bound = 0;
         for (size_t d = 0; d < D; ++d) {
@@ -115,7 +128,10 @@ void register_pipeline() {
             return compose_pipe(quant, maxdot, topk, attend);
         }
         auto prep = std::make_shared<PageIndexBuilder>(page, scale);
-        auto score = std::make_shared<MinMaxScore>();
+        // precision = "int16" | "int8" (int8 page bound; the U55C kernel keeps the pages on chip)
+        const std::string precision = p.gets("precision", "int16");
+        if (precision != "int16" && precision != "int8") throw FormatError("lserve: precision must be 'int16' or 'int8'");
+        auto score = std::make_shared<MinMaxScore>(precision == "int8");
         auto apply = std::make_shared<BlockSparseAttention>(page);
         if (indexer == "fpga") {
 #ifdef HETEROLLM_WITH_TAPA

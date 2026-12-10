@@ -144,6 +144,27 @@ TEST_CASE("hw: U55C SeerAttention HeteroLLM kernels (variant=int) match their fu
         }
 }
 
+TEST_CASE("hw: the U55C LServe int8 kernel (pages on chip) matches the int8 definition, also on resident pages") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_LSERVE8_BITSTREAM");
+    runtime::Params p;
+    p.str = {{"precision", "int8"}};
+    Pipeline ref = run("lserve", p, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    Pipeline f = run("lserve", p, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+    CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
+    f.forward();  // the pages stay on chip: nothing reloads
+    CHECK(out_of<int32_t>(f, "ret_index") == out_of<int32_t>(ref, "ret_index"));
+}
+
 TEST_CASE("hw: the U55C LServe page-bound kernel matches the functional definition") {
     runtime::register_library();
     DeviceGuard guard;
