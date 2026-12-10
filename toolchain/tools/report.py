@@ -14,6 +14,7 @@ projection).
       python tools/report.py [--allow-modeled] [--only dsa,moe] [--out results.md]
 """
 import argparse
+import math
 import json
 import os
 import sys
@@ -109,6 +110,30 @@ def mapping(plan, graph):
     return " / ".join(f"{s}:{plan['stages'][s].upper()}" for s in graph.stages)
 
 
+# The paper's end-to-end claims (Sec. VII): geomean speedup over GPU-only per category,
+# and the context length from which GPU-only is the better deployment.
+CATEGORIES = {"RAG": (["bm25_rag", "bm25_rerank"], 1.23), "sparse attention": (["dsa", "lserve", "seer_topk", "seer_threshold"], 1.13),
+              "recurrent memory": (["hmt"], 1.66)}
+CROSSOVER = {"dsa": 524288, "lserve": 1048576}  # GPU-only at and beyond
+
+
+def claims(results):
+    out = ["", "| claim | paper | here | holds |", "| --- | --- | --- | --- |"]
+    for cat, (names, paper) in CATEGORIES.items():
+        sp = [r[2] for r in results if r[0] in names]
+        if sp:
+            g = math.exp(sum(math.log(x) for x in sp) / len(sp))
+            out.append(f"| {cat} geomean speedup ({len(sp)} points) | {paper:.2f}x | {g:.2f}x | {'yes' if g >= paper else 'no'} |")
+    for name, cross in CROSSOVER.items():
+        rs = [r for r in results if r[0] == name]
+        if rs:
+            below = all(r[2] > 1.0 for r in rs if r[1] < cross)
+            beyond = [f"{r[2]:.2f}x" for r in rs if r[1] >= cross]
+            out.append(f"| {name}: GPU-FPGA faster below {cross} | yes | {'yes' if below else 'no'}"
+                       f" (at/after: {', '.join(beyond) or '-'}) | {'yes' if below else 'no'} |")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--system", default="mi210_u55c")
@@ -117,6 +142,7 @@ def main():
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     cache = os.path.join(os.path.expanduser("~"), ".cache", "heterollm", "counts")
+    results = []  # (workload, size, speedup, energy reduction, FPGA in the deployed plan)
     lines = ["| workload | size | deployed mapping | latency | energy | speedup vs GPU | energy reduction | vs manual | source |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for name, (pipe, params, key, sizes, samples, scope, files) in WORKLOADS.items():
@@ -144,6 +170,9 @@ def main():
                          f"{best.energy_j * 1e3:.1f} mJ | {gpu.total_s / best.total_s:.2f}x | "
                          f"{gpu.energy_j / best.energy_j if best.energy_j else float('nan'):.2f}x | {vs_man} | {src} |")
             print(lines[-1], flush=True)
+            results.append((name, size, gpu.total_s / best.total_s, gpu.energy_j / best.energy_j if best.energy_j else float("nan"),
+                            any(loc == "df" for loc in best.plan["stages"].values())))
+    lines += claims(results)
     text = "\n".join(lines) + "\n"
     if args.out:
         with open(args.out, "w") as f:
