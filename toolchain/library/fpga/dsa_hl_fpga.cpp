@@ -107,13 +107,15 @@ private:
             } catch (const std::exception&) {
             }
         }
-        if (!st.q) {
-            st.q = std::make_unique<xrt::bo>(x->buffer(2, qb));
-            st.w = std::make_unique<xrt::bo>(x->buffer(3, wb));
+        if (!st.q) {  // query and weights in one buffer (both ports reach every bank): one DMA per call
+            st.qw = std::make_unique<xrt::bo>(x->buffer(2, qb + wb));
+            st.q = std::make_unique<xrt::bo>(*st.qw, qb, 0);
+            st.w = std::make_unique<xrt::bo>(*st.qw, wb, qb);
             st.ids = std::make_unique<xrt::bo>(x->buffer(4 + k::DSA_KCH, ib));
         }
-        fpga::XrtKernel::upload(*st.q, q.data(here()) + b * k::DSA_HEADS * k::DSA_DIM, qb);
-        fpga::XrtKernel::upload(*st.w, q.field_data<float>(1, here()) + b * k::DSA_HEADS, wb);
+        st.qw->write(q.data(here()) + b * k::DSA_HEADS * k::DSA_DIM, qb, 0);
+        st.qw->write(q.field_data<float>(1, here()) + b * k::DSA_HEADS, wb, qb);
+        st.qw->sync(XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
         ph.mark("query");
         launch_(x, L, L_pad, *st.q, *st.w, st.keys, *st.ids);
         ph.mark("run");
@@ -136,7 +138,7 @@ private:
 
     struct Bos {
         std::vector<xrt::bo> keys;
-        std::unique_ptr<xrt::bo> q, w, ids;
+        std::unique_ptr<xrt::bo> qw, q, w, ids;  // q and w are sub-buffers of qw
     };
     std::vector<std::array<std::vector<int16_t>, k::DSA_KCH>> keys_;
     std::vector<Bos> bo_;
