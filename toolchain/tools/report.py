@@ -118,7 +118,7 @@ def mapping(plan, graph):
 
 # The paper's end-to-end claims (Sec. VII): geomean speedup over GPU-only per category,
 # and the context length from which GPU-only is the better deployment.
-# (workloads, geomean speedup, geomean energy reduction); MemAgent (recurrent) is not implemented here.
+# (workloads, geomean speedup, geomean energy reduction); MemAgent (recurrent) is out of scope (user, 2026-12-10).
 CATEGORIES = {"RAG": (["bm25_rag", "bm25_rerank"], 1.23, 1.17),
               "sparse attention": (["dsa", "lserve", "seer_topk", "seer_threshold"], 1.13, 1.27),
               "recurrent memory": (["hmt"], 1.66, 2.70)}
@@ -135,10 +135,13 @@ def claims(results):
         for what, i, paper in (("speedup", 2, paper_sp), ("energy reduction", 3, paper_en)):
             g = gm([r[i] for r in rs])
             out.append(f"| {cat} geomean {what} ({len(rs)} points) | {paper:.2f}x | {g:.2f}x | {'yes' if g >= paper else 'no'} |")
-    man = [r[5] for r in results if r[5]]
+    # The manual BM25 kernel scores only postings whose token id matches the document id mod 16,
+    # without length normalization (rag.h, variant=manual): a fraction of the work, not comparable.
+    man = [r[5] for r in results if r[5] and r[0] not in ("bm25_rag", "bm25_rerank")]
     if man:
         g = gm(man)
-        out.append(f"| at least the manual GPU-FPGA deployment ({len(man)} points) | 1.03x | {g:.2f}x | {'yes' if g >= 1.0 else 'no'} |")
+        out.append(f"| at least the manual GPU-FPGA deployment ({len(man)} points; BM25's manual kernel is not BM25) | 1.03x | "
+                   f"{g:.2f}x | {'yes' if g >= 1.0 else 'no'} |")
     for name, cross in CROSSOVER.items():
         rs = [r for r in results if r[0] == name]
         if rs:
