@@ -16,7 +16,7 @@
 // index reload_from on (from HBM records of L8_REC lines: the four lines plus a line whose
 // lane 0 is the shift), normally the last page in decoding, then scores every page, one page
 // per cycle per channel. The query (128 int8) arrives in 16 scalar arguments of 8 lanes.
-// Each channel keeps the top-k of its pages in a sorted insertion network (one key per
+// Each channel (one core instance, own on-chip memories) keeps the top-k of its pages in a sorted insertion network (one key per
 // cycle); a final network merges the 16 lists. Keys order by (score desc, page id asc), so
 // ties resolve to the lower page id like the functional definition; ids are written best first.
 
@@ -95,17 +95,43 @@ void l8_read_pages(const int pages_per_ch, const int reload_from, tapa::async_mm
     }
 }
 
-// One channel (a template per channel: each instance owns its resident pages): reload the
-// changed pages, then score all, one page per cycle, into the channel's top-k.
-template <int CH>
-void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, tapa::istream<l8_qvec>& q_in,
-             tapa::istream<l8_line>& page_in, tapa::ostream<ap_uint<64>>& cand_out) {
-    static l8_line min_lo[L8_MAX_PPC], min_hi[L8_MAX_PPC], max_lo[L8_MAX_PPC], max_hi[L8_MAX_PPC];
+// Channel index of every core instance.
+void l8_config(tapa::ostreams<int, L8_CH>& ch_out) {
+    for (int c = 0; c < L8_CH; ++c) {
+#pragma HLS unroll
+        ch_out[c].write(c);
+    }
+}
+
+// The resident pages of a channel. In hardware every core instance is its own module with
+// its own memories; in software simulation the instances share a function's statics, so
+// there they are indexed by channel.
+#ifdef __SYNTHESIS__
+#define L8_RESIDENT(name, type, n) \
+    static type name[n];           \
+    type(&name##_c)[n] = name;
+#else
+#define L8_RESIDENT(name, type, n)  \
+    static type name##_all[L8_CH][n]; \
+    type(&name##_c)[n] = name##_all[ch];
+#endif
+
+// One channel: reload the changed pages, then score all, one page per cycle, into the
+// channel's top-k.
+void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, tapa::istream<int>& ch_in,
+             tapa::istream<l8_qvec>& q_in, tapa::istream<l8_line>& page_in, tapa::ostream<ap_uint<64>>& cand_out) {
+    const int ch = ch_in.read();
+    L8_RESIDENT(min_lo, l8_line, L8_MAX_PPC)
+    L8_RESIDENT(min_hi, l8_line, L8_MAX_PPC)
+    L8_RESIDENT(max_lo, l8_line, L8_MAX_PPC)
+    L8_RESIDENT(max_hi, l8_line, L8_MAX_PPC)
+    L8_RESIDENT(shift, ap_uint<8>, L8_MAX_PPC)
+#ifdef __SYNTHESIS__
 #pragma HLS bind_storage variable=min_lo type=ram_2p impl=uram
 #pragma HLS bind_storage variable=min_hi type=ram_2p impl=uram
 #pragma HLS bind_storage variable=max_lo type=ram_2p impl=uram
 #pragma HLS bind_storage variable=max_hi type=ram_2p impl=uram
-    static ap_uint<8> shift[L8_MAX_PPC];
+#endif
     const l8_qvec q = q_in.read();
     // Reload the changed pages (records of L8_REC lines).
     l8_line rec[L8_REC];
@@ -115,11 +141,11 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
         const int k = i % L8_REC, p = reload_from + i / L8_REC;
         rec[k] = page_in.read();
         if (k == L8_REC - 1) {
-            min_lo[p] = rec[0];
-            min_hi[p] = rec[1];
-            max_lo[p] = rec[2];
-            max_hi[p] = rec[3];
-            shift[p] = ap_uint<8>(rec[4][0]);
+            min_lo_c[p] = rec[0];
+            min_hi_c[p] = rec[1];
+            max_lo_c[p] = rec[2];
+            max_hi_c[p] = rec[3];
+            shift_c[p] = ap_uint<8>(rec[4][0]);
         }
     }
     ap_uint<64> keys[L8_TOP_K];
@@ -128,10 +154,10 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
 #pragma HLS unroll
         keys[s] = 0;
     }
-    const int real = n_pages > CH ? (n_pages - CH + L8_CH - 1) / L8_CH : 0;
+    const int real = n_pages > ch ? (n_pages - ch + L8_CH - 1) / L8_CH : 0;
     for (int p = 0; p < real; ++p) {
 #pragma HLS pipeline II=1
-        const l8_line mnl = min_lo[p], mnh = min_hi[p], mxl = max_lo[p], mxh = max_hi[p];
+        const l8_line mnl = min_lo_c[p], mnh = min_hi_c[p], mxl = max_lo_c[p], mxh = max_hi_c[p];
         ap_int<32> bound = 0;
         for (int d = 0; d < L8_DIM; ++d) {
 #pragma HLS unroll
@@ -143,10 +169,10 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
         float sc = static_cast<float>(bound.to_int());
         if (bound != 0) {
             ap_uint<32> b = tapa::bit_cast<ap_uint<32>>(sc);
-            b(30, 23) = b(30, 23) + shift[p];
+            b(30, 23) = b(30, 23) + shift_c[p];
             sc = tapa::bit_cast<float>(b);
         }
-        l8_insert(keys, l8_key(sc, p * L8_CH + CH));
+        l8_insert(keys, l8_key(sc, p * L8_CH + ch));
     }
     for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS pipeline II=1
@@ -191,10 +217,6 @@ void l8_write_ids(tapa::async_mmap<int>& id_mem, tapa::istream<int>& id_in) {
     }
 }
 
-#define L8_CORE(c)                                                                                         \
-    .invoke<tapa::join>(l8_read_pages, pages_per_ch, reload_from, page_mem[c], page_fifo[c])               \
-        .invoke<tapa::join>(l8_core<c>, n_pages, pages_per_ch, reload_from, q_fifo[c], page_fifo[c], cand_fifo[c])
-
 void lserve_bound8_top(const int n_pages, const int pages_per_ch, const int reload_from, ap_uint<64> q0,
                        ap_uint<64> q1, ap_uint<64> q2, ap_uint<64> q3, ap_uint<64> q4, ap_uint<64> q5, ap_uint<64> q6,
                        ap_uint<64> q7, ap_uint<64> q8, ap_uint<64> q9, ap_uint<64> q10, ap_uint<64> q11, ap_uint<64> q12,
@@ -203,11 +225,13 @@ void lserve_bound8_top(const int n_pages, const int pages_per_ch, const int relo
     tapa::streams<l8_qvec, L8_CH> q_fifo("q_fifo");
     tapa::streams<l8_line, L8_CH, 16> page_fifo("page_fifo");
     tapa::streams<ap_uint<64>, L8_CH, L8_TOP_K> cand_fifo("cand_fifo");
+    tapa::streams<int, L8_CH> ch_fifo("ch_fifo");
     tapa::stream<int> ids("ids");
     tapa::task()
+        .invoke<tapa::join>(l8_config, ch_fifo)
         .invoke<tapa::join>(l8_query, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q_fifo)
-        L8_CORE(0) L8_CORE(1) L8_CORE(2) L8_CORE(3) L8_CORE(4) L8_CORE(5) L8_CORE(6) L8_CORE(7)
-        L8_CORE(8) L8_CORE(9) L8_CORE(10) L8_CORE(11) L8_CORE(12) L8_CORE(13) L8_CORE(14) L8_CORE(15)
+        .invoke<tapa::join, L8_CH>(l8_read_pages, pages_per_ch, reload_from, page_mem, page_fifo)
+        .invoke<tapa::join, L8_CH>(l8_core, n_pages, pages_per_ch, reload_from, ch_fifo, q_fifo, page_fifo, cand_fifo)
         .invoke<tapa::join>(l8_topk, cand_fifo, ids)
         .invoke<tapa::join>(l8_write_ids, topk_id_mem, ids);
 }
