@@ -31,7 +31,9 @@ MEASURED = os.path.join(HERE, "python", "heterollm", "profiles", "measured")
 # name: pipeline, parameters (fused ComputeRel+Retrieval where the FPGA kernel is fused),
 # env key, sizes, count samples, explorer scope, profile files (tools/gpu_profile.sh, onboard_profile.sbatch).
 def _files(name, gpu=None):
-    """GPU baseline, then co-simulated FPGA estimates, then on-board measurements (later files win)."""
+    """GPU baseline, then co-simulated FPGA estimates, then on-board measurements: a later file
+    replaces all of a stage's points on a device (the board's GPU-only stages do not replace the
+    recorded GPU baseline)."""
     return [f"{gpu or name}.mi210.json", f"{name}.u55c_cosim.json", f"{name}.mi210_u55c.json"]
 
 
@@ -93,7 +95,11 @@ def load_profiles(files):
             continue
         with open(path) as fh:
             part = ProfileDB.from_file_data(json.load(fh))
+        board = f.endswith(".mi210_u55c.json")
         for (stage, loc), pts in part.data.items():
+            if board and loc == "dense" and (stage, loc) in db.data:
+                continue  # the GPU baseline stays as recorded
+            db.data.pop((stage, loc), None)  # a later source (board over co-simulation) replaces a stage's points
             for env, sec in pts:
                 db.add(stage, loc, env, sec)
         db.power.extend(part.power)
