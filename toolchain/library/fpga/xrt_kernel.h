@@ -356,6 +356,13 @@ private:
     std::vector<int> groups_;            // memory bank per argument
     std::vector<uint32_t> offsets_;      // control-register offset per argument
     std::mutex run_mu_;                  // one direct run at a time
+    std::map<uint32_t, uint32_t> written_;  // control-register words as last written
+    void write_(uint32_t offset, uint32_t value) {
+        auto it = written_.find(offset);
+        if (it != written_.end() && it->second == value) return;
+        ip_->write_register(offset, value);
+        written_[offset] = value;
+    }
 };
 
 /// One invocation of a kernel with its own arguments, like xrt::run: through XRT's
@@ -391,9 +398,9 @@ public:
             return;
         }
         lock_ = std::unique_lock<std::mutex>(k_->run_mu_);
-        for (const Reg& r : regs_) {
-            k_->ip_->write_register(r.offset, static_cast<uint32_t>(r.value));
-            if (r.bytes > 4) k_->ip_->write_register(r.offset + 4, static_cast<uint32_t>(r.value >> 32));
+        for (const Reg& r : regs_) {  // registers keep their values: write only the changed words
+            k_->write_(r.offset, static_cast<uint32_t>(r.value));
+            if (r.bytes > 4) k_->write_(r.offset + 4, static_cast<uint32_t>(r.value >> 32));
         }
         k_->ip_->write_register(0, 0x1);  // ap_start
     }
