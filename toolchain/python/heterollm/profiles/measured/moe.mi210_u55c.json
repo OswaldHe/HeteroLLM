@@ -1,0 +1,280 @@
+{
+ "pipeline": "moe",
+ "system": "mi210+u55c",
+ "params": {
+  "resident": 8,
+  "route_to_resident": 1,
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.0008113949999999999
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.0007723049999999999
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.0008190750000000001
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.0004898925
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.00659355
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.05286271649999999
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 6.262499999999999e-05
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.0001072845
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.00045958749999999997
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.00023394799999999996
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.0002930385
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.00037414249999999995
+  },
+  {
+   "stage": "compute_rel+retrieval+apply_mem",
+   "location": "df",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.000135709
+  },
+  {
+   "stage": "compute_rel+retrieval+apply_mem",
+   "location": "df",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.000322998
+  },
+  {
+   "stage": "compute_rel+retrieval+apply_mem",
+   "location": "df",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.0017310099999999998
+  }
+ ],
+ "energy": [
+  {
+   "env": {
+    "tokens": 1
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0008256495784158613,
+   "busy_s": {
+    "dense": 0.0007864654999999999
+   },
+   "power_w": {
+    "dense": 148.73758865248226
+   },
+   "idle_w": {
+    "dense": 51.823232323232325
+   },
+   "energy_j": {
+    "dense": 0.12280512736551379
+   }
+  },
+  {
+   "env": {
+    "tokens": 16
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.007125481316074198,
+   "busy_s": {
+    "dense": 0.006993872999999999
+   },
+   "power_w": {
+    "dense": 237.3125
+   },
+   "idle_w": {
+    "dense": 51.823232323232325
+   },
+   "energy_j": {
+    "dense": 1.6909657848208581
+   }
+  },
+  {
+   "env": {
+    "tokens": 128
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.054129340535690705,
+   "busy_s": {
+    "dense": 0.05369644649999999
+   },
+   "power_w": {
+    "dense": 260.0
+   },
+   "idle_w": {
+    "dense": 51.823232323232325
+   },
+   "energy_j": {
+    "dense": 14.073628539279584
+   }
+  },
+  {
+   "env": {
+    "tokens": 1
+   },
+   "stages": {
+    "compute_rel+retrieval+apply_mem": "df",
+    "prepare_mem": "dense"
+   },
+   "forward_s": 0.0001427752469045057,
+   "busy_s": {
+    "df": 0.000135709
+   },
+   "power_w": {
+    "dense": 43.0,
+    "df": 29.28149333333333
+   },
+   "idle_w": {
+    "dense": 47.525252525252526,
+    "df": 26.533776
+   },
+   "energy_j": {
+    "dense": 0.006139335616893745,
+    "df": 0.004180672440399304
+   }
+  },
+  {
+   "env": {
+    "tokens": 16
+   },
+   "stages": {
+    "compute_rel+retrieval+apply_mem": "df",
+    "prepare_mem": "dense"
+   },
+   "forward_s": 0.00035155929059221326,
+   "busy_s": {
+    "df": 0.000322998
+   },
+   "power_w": {
+    "dense": 45.91612903225806,
+    "df": 29.45251657142857
+   },
+   "idle_w": {
+    "dense": 47.525252525252526,
+    "df": 26.533776
+   },
+   "energy_j": {
+    "dense": 0.016142241749321173,
+    "df": 0.010354305832006834
+   }
+  },
+  {
+   "env": {
+    "tokens": 128
+   },
+   "stages": {
+    "compute_rel+retrieval+apply_mem": "df",
+    "prepare_mem": "dense"
+   },
+   "forward_s": 0.001880241869563671,
+   "busy_s": {
+    "df": 0.0017310099999999998
+   },
+   "power_w": {
+    "dense": 48.00694444444444,
+    "df": 29.56444038095238
+   },
+   "idle_w": {
+    "dense": 47.525252525252526,
+    "df": 26.533776
+   },
+   "energy_j": {
+    "dense": 0.09026466697426151,
+    "df": 0.05558829865448559
+   }
+  }
+ ]
+}

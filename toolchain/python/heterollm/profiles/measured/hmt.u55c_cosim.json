@@ -31,6 +31,30 @@
     "num_memories": 256
    },
    "seconds": 7.151799999523163e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 1024
+   },
+   "seconds": 0.00016133580645161236
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 8192
+   },
+   "seconds": 0.0010508445161290295
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_memories": 65536
+   },
+   "seconds": 0.008126344193548381
   }
  ],
  "energy": []

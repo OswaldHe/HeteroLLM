@@ -16,7 +16,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 3.891199999523162e-05
+   "seconds": 3.663246445516257e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -24,7 +24,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 4.0887999999105925e-05
+   "seconds": 3.732928909922804e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -32,7 +32,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 4.706200000298023e-05
+   "seconds": 4.927558767826901e-05
   }
  ],
  "energy": []

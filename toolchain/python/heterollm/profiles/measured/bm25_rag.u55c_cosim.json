@@ -28,7 +28,23 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.00023088499997568127
+   "seconds": 0.0001464621052631578
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_docs": 400000
+   },
+   "seconds": 0.0004876416541353379
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_docs": 1000000
+   },
+   "seconds": 0.0011196302255639106
   }
  ],
  "energy": []
