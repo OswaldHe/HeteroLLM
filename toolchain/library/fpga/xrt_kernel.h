@@ -58,6 +58,15 @@ inline double cosim_launch_us() {
     return v ? std::atof(v) : 15.0;
 }
 
+/// Simulated time at the bitstream's achieved kernel clock: the co-simulation
+/// testbench clocks the kernel at 250 MHz (4 ns); HETEROLLM_COSIM_KERNEL_MHZ is
+/// the clock the implemented design closed at (unset: 250).
+inline double cosim_clock_scale() {
+    const char* v = std::getenv("HETEROLLM_COSIM_KERNEL_MHZ");
+    const double mhz = v ? std::atof(v) : 0.0;
+    return mhz > 0 ? 250.0 / mhz : 1.0;
+}
+
 /// Channel buffers of packed words viewed in place as kernel lines (the packed
 /// layout is the kernel's line layout), so simulation needs no per-call copy.
 template <typename Line, uint64_t C, typename Raw>
@@ -132,10 +141,11 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     }
     const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     if (std::getenv("HETEROLLM_COSIM_VERBOSE"))
-        std::fprintf(stderr, "timed_invoke: bookkeeping and simulation %.1f us, simulated %.3f us\n", wall, sim_ns * 1e-3);
+        std::fprintf(stderr, "timed_invoke: bookkeeping and simulation %.1f us, simulated %.3f us (x %.3f for the kernel clock)\n",
+                     wall, sim_ns * 1e-3, cosim_clock_scale());
     if (sim_ns < 0)  // the simulator died (e.g. out of memory): no latency to report
         throw std::runtime_error("RTL co-simulation of " + bitstream + " did not finish (no $finish in the xsim logs)");
-    SimClock::add(wall, sim_ns * 1e-3 + cosim_launch_us());
+    SimClock::add(wall, sim_ns * 1e-3 * cosim_clock_scale() + cosim_launch_us());
     return ns;
 }
 
