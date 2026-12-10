@@ -6,13 +6,14 @@
 //   ids = top-K of s (K = 2048), ties to the lower token id
 // i.e. the functional definition of library/dsa.h, bit for bit.
 //
-// Keys: channel c holds tokens t = 4 i + c (L_pad = L rounded up to a multiple
-// of 4 tokens; padding keys are scored and never selected), 4 lines of 32 int16 each. Each of the
-// 4 PEs multiplies half a line (16 dims) by all 64 heads per cycle (1024 MACs),
-// one key per 8 cycles; the 4 PEs together score one key every 2 cycles. One
-// pipelined chain forms the head sum in head order. Scores stay on chip; the
-// top-K is an exact radix select (4 passes of 8-bit digit histograms on the
-// order-preserving score key, 16 scores per cycle) and a final selection pass.
+// Keys: channel c holds tokens t = 6 i + c (L_pad = L rounded up to a multiple
+// of 6 tokens; padding keys are scored and never selected), 4 lines of 32 int16 each. Each of the
+// 6 key channels multiplies half a line (16 dims) by all 64 heads per cycle (1024 MACs, as
+// 4 head groups of 16), one key per 8 cycles; the 6 channels together score one key every
+// 1.33 cycles. One pipelined chain per channel forms the head sum in head order. Scores stay
+// on chip; the top-K is an exact radix select (4 passes of 8-bit digit histograms on the
+// order-preserving score key, the first one built as the scores arrive, 32 scores per cycle)
+// and a final selection pass.
 // Query [64 x 128] int16, weights [64] float and the ids [K] int32 use the
 // framework's layouts, so they can be P2P buffers passed in place.
 #include <tapa.h>
@@ -22,13 +23,13 @@
 constexpr int DSA_HEADS = 64;
 constexpr int DSA_DIM = 128;
 constexpr int DSA_TOP_K = 2048;
-constexpr int DSA_KCH = 4;
+constexpr int DSA_KCH = 6;                            // key channels (HBM ports)
 constexpr int DSA_LANES = 32;                         // int16 per 512-bit line
 constexpr int DSA_KEY_LINES = DSA_DIM / DSA_LANES;    // 4
 constexpr int DSA_HALF = DSA_LANES / 2;               // dims per PE cycle
 constexpr int DSA_STEPS = DSA_DIM / DSA_HALF;         // 8 cycles per key per PE
 constexpr int DSA_MAX_L = 1 << 19;                    // 512K scores on chip
-constexpr int DSA_SLANES = 16;                        // scores per cycle in the top-k
+constexpr int DSA_SLANES = 32;                        // scores per cycle in the top-k
 
 using dsa_line = tapa::vec_t<ap_int<16>, DSA_LANES>;
 using dsa_wline = tapa::vec_t<float, 16>;
@@ -107,7 +108,7 @@ void dsa_read_keys(const int L_pad, tapa::async_mmap<dsa_line>& key_mem, tapa::o
     dsa_read<dsa_line>(L_pad / DSA_KCH * DSA_KEY_LINES, key_mem, out);
 }
 
-// ---- one key channel: its keys (tokens 4 i + c) against all heads, in 4 head
+// ---- one key channel: its keys (tokens DSA_KCH i + c) against all heads, in 4 head
 // groups of 16 (one PE of 1024 MACs with a 64-way key fanout and 64 adder trees
 // in one place did not route). The head sum runs through the groups as a float
 // chain in head order: the functional definition's order, 32 bits between groups.
@@ -240,25 +241,29 @@ void dsa_channel(const int L_pad, tapa::istream<dsa_line>& q_in, tapa::istream<d
         .invoke<tapa::join>(dsa_forward, L_pad, chain, score_out);
 }
 
-// Scores in token order: token 4 i + c comes from PE c.
+// Scores in token order: token DSA_KCH i + c comes from channel c.
 void dsa_score(const int L_pad, tapa::istreams<float, DSA_KCH>& part_in, tapa::ostream<float>& score_out) {
+    int ch = 0;
     for (int t = 0; t < L_pad; ++t) {
 #pragma HLS pipeline II=1
         float v = 0.0f;
         for (int c = 0; c < DSA_KCH; ++c) {
 #pragma HLS unroll
-            if (c == (t & (DSA_KCH - 1))) v = part_in[c].read();
+            if (c == ch) v = part_in[c].read();
         }
         score_out.write(v);
+        ch = ch == DSA_KCH - 1 ? 0 : ch + 1;
     }
 }
 
-static_assert(DSA_SLANES == 16, "lane masks are 16 bits");
+static_assert(DSA_SLANES == 32, "lane masks are 32 bits, lane counts 6");
+using dsa_lanes = ap_uint<DSA_SLANES>;
+using dsa_count = ap_uint<6>;
 // Number of set bits of a lane mask (a balanced adder tree when unrolled).
-inline ap_uint<5> dsa_popcount(ap_uint<16> m) {
+inline dsa_count dsa_popcount(dsa_lanes m) {
 #pragma HLS inline
-    ap_uint<5> c = 0;
-    for (int j = 0; j < 16; ++j) {
+    dsa_count c = 0;
+    for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
         c += m[j];
     }
@@ -291,8 +296,8 @@ void dsa_hist(const int L, const int lines, const int shift, const ap_uint<32> p
 }
 
 // Exact top-K: radix select of the K-th largest key (4 passes of 8-bit digits,
-// the first one built while the scores arrive), then a selection pass, 16 scores
-// per cycle throughout.
+// the first one built while the scores arrive), then a selection pass, DSA_SLANES
+// scores per cycle throughout.
 void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa::ostream<dsa_ids>& ids_out) {
     static ap_uint<32> keys[DSA_MAX_L / DSA_SLANES][DSA_SLANES];
 #pragma HLS array_partition variable=keys complete dim=2
@@ -311,7 +316,7 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
     }
     // Store the keys and build the first radix pass's histogram (top digit) as the
     // scores arrive: one pass over the stored keys fewer after scoring. Copy (c, j)
-    // is updated once every 64 scores, beyond the block-RAM update latency.
+    // is updated once every 4 DSA_SLANES scores, beyond the block-RAM update latency.
     for (int i = 0; i < L_pad; ++i) {  // padding scores are read and dropped
 #pragma HLS pipeline II=1
 #pragma HLS dependence variable=hist inter false
@@ -354,8 +359,8 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
 #pragma HLS pipeline II=1
 #pragma HLS dependence variable=ids_buf inter false
         // Per-lane counts are popcounts of masked lane vectors (balanced trees), not a
-        // running count through the 16 lanes (a 20-level carry chain at -6 ns slack).
-        ap_uint<DSA_SLANES> gt = 0, eq = 0;
+        // running count through the lanes (a 20-level carry chain at -6 ns slack).
+        dsa_lanes gt = 0, eq = 0;
         for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
             const ap_uint<32> k = keys[i][j];
@@ -363,27 +368,27 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
             gt[j] = valid && k > prefix;
             eq[j] = valid && k == prefix;
         }
-        const ap_uint<5> rem = remaining > DSA_SLANES ? ap_uint<5>(DSA_SLANES) : ap_uint<5>(remaining);
-        ap_uint<DSA_SLANES> take = 0;
+        const dsa_count rem = remaining > DSA_SLANES ? dsa_count(DSA_SLANES) : dsa_count(remaining);
+        dsa_lanes take = 0;
         for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
-            const ap_uint<5> eq_before = dsa_popcount(eq & ((ap_uint<DSA_SLANES>(1) << j) - 1));
+            const dsa_count eq_before = dsa_popcount(eq & ((dsa_lanes(1) << j) - 1));
             take[j] = gt[j] || (eq[j] && eq_before < rem);
         }
-        const ap_uint<5> n_eq = dsa_popcount(eq);
+        const dsa_count n_eq = dsa_popcount(eq);
         remaining -= n_eq < rem ? int(n_eq) : int(rem);
-        ap_uint<5> rank[DSA_SLANES];  // taken lanes before lane j in this line
+        dsa_count rank[DSA_SLANES];  // taken lanes before lane j in this line
 #pragma HLS array_partition variable=rank complete
         for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
-            rank[j] = dsa_popcount(take & ((ap_uint<DSA_SLANES>(1) << j) - 1));
+            rank[j] = dsa_popcount(take & ((dsa_lanes(1) << j) - 1));
         }
-        const ap_uint<5> cnt = dsa_popcount(take);
+        const dsa_count cnt = dsa_popcount(take);
         // Taken ids go to consecutive positions, which fall in distinct banks: bank b
-        // receives the taken lane of rank (b - n_out) mod 16, one static write per bank.
+        // receives the taken lane of rank (b - n_out) mod DSA_SLANES, one static write per bank.
         for (int b = 0; b < DSA_SLANES; ++b) {
 #pragma HLS unroll
-            const ap_uint<4> o = ap_uint<4>(b - n_out);
+            const ap_uint<5> o = ap_uint<5>(b - n_out);
             const int pos = n_out + o;
             bool hit = false;
             int id = 0;
@@ -398,13 +403,14 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
         }
         n_out += cnt;
     }
-    for (int r = 0; r < DSA_TOP_K / DSA_SLANES; ++r) {
+    // Out in lines of 16 ids: position p is bank p % DSA_SLANES, entry p / DSA_SLANES.
+    for (int r = 0; r < DSA_TOP_K / 16; ++r) {
 #pragma HLS pipeline II=1
         dsa_ids out;
-        for (int j = 0; j < DSA_SLANES; ++j) {
+        for (int j = 0; j < 16; ++j) {
 #pragma HLS unroll
-            const int pos = r * DSA_SLANES + j;
-            out[j] = pos < n_out ? ids_buf[j][r] : -1;  // fewer than K tokens: -1
+            const int pos = r * 16 + j;
+            out[j] = pos < n_out ? ids_buf[(r % (DSA_SLANES / 16)) * 16 + j][r / (DSA_SLANES / 16)] : -1;  // fewer than K: -1
         }
         ids_out.write(out);
     }
