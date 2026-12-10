@@ -21,7 +21,7 @@ struct Loaded {
 /// The device with `xclbin` loaded. One bitstream at a time: XRT refuses to load another
 /// while handles to the current one are open ("Xclbin on card is in use"), so switching
 /// drops this cache's handle; kernels and buffers of the old bitstream must be released
-/// by then (XrtKernel::get keeps only weak references).
+/// by then (XrtKernel::get drops its references to the old bitstream's kernels).
 Loaded& loaded(const std::string& xclbin) {
     static std::mutex mu;
     static std::string current;
@@ -76,15 +76,18 @@ XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) 
 }
 
 std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::string& kernel_name) {
+    // Kernels of the loaded bitstream stay alive between calls (wrappers that look them up per
+    // call would otherwise re-open the compute unit every time); switching bitstreams drops them.
     static std::mutex mu;
-    static std::map<std::string, std::weak_ptr<XrtKernel>> cache;  // alive while a wrapper holds it
+    static std::string current;
+    static std::map<std::string, std::shared_ptr<XrtKernel>> kernels;
     std::lock_guard<std::mutex> g(mu);
-    auto& w = cache[xclbin + "|" + kernel_name];
-    std::shared_ptr<XrtKernel> k = w.lock();
-    if (!k) {
-        k.reset(new XrtKernel(xclbin, kernel_name));
-        w = k;
+    if (current != xclbin) {
+        kernels.clear();
+        current = xclbin;
     }
+    auto& k = kernels[kernel_name];
+    if (!k) k.reset(new XrtKernel(xclbin, kernel_name));
     return k;
 }
 
