@@ -29,7 +29,7 @@ esac
 # HLS=1: regenerate the .xo first (make hls-u55c-$KERNEL).
 [ -n "$HLS" ] && (cd "$ROOT/kernels" && make hls-u55c-$KERNEL)
 R=$ROOT/kernels/rapidstream
-W=$R/work.$KERNEL
+W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not collide
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
