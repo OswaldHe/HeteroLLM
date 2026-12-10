@@ -283,6 +283,22 @@ private:
     std::string text_;
 };
 
+/// Waits for a started run: blocking (XRT's completion wait) or, with HETEROLLM_XRT_SPIN,
+/// polling its state, which avoids the interrupt wake-up of the blocking wait.
+inline void finish_run(xrt::run& run) {
+    static const bool spin = std::getenv("HETEROLLM_XRT_SPIN") != nullptr;
+    if (!spin) {
+        run.wait();
+        return;
+    }
+    for (;;) {
+        const ert_cmd_state st = run.state();
+        if (st == ERT_CMD_STATE_COMPLETED) return;
+        if (st == ERT_CMD_STATE_ERROR || st == ERT_CMD_STATE_ABORT || st == ERT_CMD_STATE_TIMEOUT)
+            throw std::runtime_error("FPGA kernel run failed (ert state " + std::to_string(static_cast<int>(st)) + ")");
+    }
+}
+
 /// The XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0) with `xclbin` loaded.
 xrt::device& loaded_device(const std::string& xclbin);
 

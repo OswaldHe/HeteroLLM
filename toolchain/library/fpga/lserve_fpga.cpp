@@ -74,8 +74,9 @@ protected:
             q_.write(qi, LB_DIM * 2);
             ph.mark("query");
             run_.start();
-            run_.wait();
-            ph.mark("run");
+            ph.mark("start");
+            fpga::finish_run(run_);
+            ph.mark("wait");
             ids_.read(ids.data(), LB_TOP_K * 4);
             ph.mark("ids");
         } else {

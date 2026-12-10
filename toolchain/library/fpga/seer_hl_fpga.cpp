@@ -115,8 +115,9 @@ protected:
             }
             ph.mark("query");
             run_.start();
-            run_.wait();
-            ph.mark("run");
+            ph.mark("start");
+            fpga::finish_run(run_);
+            ph.mark("wait");
             ids_.read(ids.data(), k::SV_TOP_K * 4);
         } else {
             std::vector<k::sv_line> qv(k::SV_LINES);
@@ -182,8 +183,9 @@ protected:
             }
             ph.mark("query");
             run_.start();
-            run_.wait();
-            ph.mark("run");
+            ph.mark("start");
+            fpga::finish_run(run_);
+            ph.mark("wait");
             ids_.read(ids.data(), 4);
             const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
             if (cnt) ids_.read(ids.data() + 1, cnt * 4, 4);
