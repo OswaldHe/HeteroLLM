@@ -29,7 +29,7 @@ esac
 R=$ROOT/kernels/rapidstream
 W=$R/work.$KERNEL
 rm -rf "$W" && mkdir -p "$W"
-awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip' "$ROOT/kernels/$CFG" > "$W/link.ini"
+awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
 cd "$W"
 set -x
