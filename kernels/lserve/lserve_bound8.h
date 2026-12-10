@@ -34,6 +34,22 @@ constexpr int L8_MAX_PPC = 4096;            // resident pages per channel
 
 using l8_line = tapa::vec_t<ap_int<8>, L8_LANES>;
 using l8_qvec = tapa::vec_t<ap_int<8>, L8_DIM>;
+using l8_bits = ap_uint<L8_LANES * 8>;  // a resident line as raw bits: a vec_t is stored lane by
+                                        // lane (64 URAMs per array instead of 8)
+
+inline l8_bits l8_pack(const l8_line& l) {
+#pragma HLS inline
+    l8_bits b;
+    for (int j = 0; j < L8_LANES; ++j) {
+#pragma HLS unroll
+        b(8 * j + 7, 8 * j) = ap_uint<8>(l[j]);
+    }
+    return b;
+}
+inline ap_int<8> l8_lane(const l8_bits& b, int j) {
+#pragma HLS inline
+    return ap_int<8>(b(8 * j + 7, 8 * j));
+}
 
 // Orderable key: higher score first, then lower page id.
 inline ap_uint<64> l8_key(float score, int id) {
@@ -121,10 +137,10 @@ void l8_config(tapa::ostreams<int, L8_CH>& ch_out) {
 void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, tapa::istream<int>& ch_in,
              tapa::istream<l8_qvec>& q_in, tapa::istream<l8_line>& page_in, tapa::ostream<ap_uint<64>>& cand_out) {
     const int ch = ch_in.read();
-    L8_RESIDENT(min_lo, l8_line, L8_MAX_PPC)
-    L8_RESIDENT(min_hi, l8_line, L8_MAX_PPC)
-    L8_RESIDENT(max_lo, l8_line, L8_MAX_PPC)
-    L8_RESIDENT(max_hi, l8_line, L8_MAX_PPC)
+    L8_RESIDENT(min_lo, l8_bits, L8_MAX_PPC)
+    L8_RESIDENT(min_hi, l8_bits, L8_MAX_PPC)
+    L8_RESIDENT(max_lo, l8_bits, L8_MAX_PPC)
+    L8_RESIDENT(max_hi, l8_bits, L8_MAX_PPC)
     L8_RESIDENT(shift, ap_uint<8>, L8_MAX_PPC)
 #ifdef __SYNTHESIS__
 #pragma HLS bind_storage variable=min_lo type=ram_2p impl=uram
@@ -141,10 +157,10 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
         const int k = i % L8_REC, p = reload_from + i / L8_REC;
         rec[k] = page_in.read();
         if (k == L8_REC - 1) {
-            min_lo_c[p] = rec[0];
-            min_hi_c[p] = rec[1];
-            max_lo_c[p] = rec[2];
-            max_hi_c[p] = rec[3];
+            min_lo_c[p] = l8_pack(rec[0]);
+            min_hi_c[p] = l8_pack(rec[1]);
+            max_lo_c[p] = l8_pack(rec[2]);
+            max_hi_c[p] = l8_pack(rec[3]);
             shift_c[p] = ap_uint<8>(rec[4][0]);
         }
     }
@@ -157,13 +173,14 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
     const int real = n_pages > ch ? (n_pages - ch + L8_CH - 1) / L8_CH : 0;
     for (int p = 0; p < real; ++p) {
 #pragma HLS pipeline II=1
-        const l8_line mnl = min_lo_c[p], mnh = min_hi_c[p], mxl = max_lo_c[p], mxh = max_hi_c[p];
+        const l8_bits mnl = min_lo_c[p], mnh = min_hi_c[p], mxl = max_lo_c[p], mxh = max_hi_c[p];
         ap_int<32> bound = 0;
         for (int d = 0; d < L8_DIM; ++d) {
 #pragma HLS unroll
             const ap_int<8> qd = q[d];
-            const ap_int<8> sel = qd >= 0 ? (d < L8_LANES ? mxl[d] : mxh[d - L8_LANES])
-                                          : (d < L8_LANES ? mnl[d] : mnh[d - L8_LANES]);
+            const ap_int<8> mx = d < L8_LANES ? l8_lane(mxl, d) : l8_lane(mxh, d - L8_LANES);
+            const ap_int<8> mn = d < L8_LANES ? l8_lane(mnl, d) : l8_lane(mnh, d - L8_LANES);
+            const ap_int<8> sel = qd >= 0 ? mx : mn;
             bound += ap_int<16>(qd * sel);
         }
         float sc = static_cast<float>(bound.to_int());
