@@ -155,13 +155,15 @@ def claims(results):
         for what, i, paper in (("speedup", 2, paper_sp), ("energy reduction", 3, paper_en)):
             g = gm([r[i] for r in rs])
             out.append(f"| {cat} geomean {what} ({len(rs)} points) | {paper:.2f}x | {g:.2f}x | {'yes' if g >= paper else 'no'} |")
-    # The manual BM25 kernel scores only postings whose token id matches the document id mod 16,
-    # without length normalization (rag.h, variant=manual): a fraction of the work, not comparable.
-    man = [r[5] for r in results if r[5] and r[0] not in ("bm25_rag", "bm25_rerank")]
+    # Not comparable: the manual BM25 kernel scores only postings whose token id matches the
+    # document id mod 16, without length normalization (rag.h, variant=manual), and the manual
+    # LServe-long kernel (indexer_lserve_long_v2.xclbin) returns wrong ids on the board.
+    excluded = ("bm25_rag", "bm25_rerank", "lserve", "lserve_int8")
+    man = [r[5] for r in results if r[5] and r[0] not in excluded]
     if man:
         g = gm(man)
-        out.append(f"| at least the manual GPU-FPGA deployment ({len(man)} points; BM25's manual kernel is not BM25) | 1.03x | "
-                   f"{g:.2f}x | {'yes' if g >= 1.0 else 'no'} |")
+        out.append(f"| at least the manual GPU-FPGA deployment ({len(man)} points; without BM25 and LServe, whose "
+                   f"manual kernels are not comparable) | 1.03x | {g:.2f}x | {'yes' if g >= 1.0 else 'no'} |")
     for name, cross in CROSSOVER.items():
         rs = [r for r in results if r[0] == name]
         if rs:
