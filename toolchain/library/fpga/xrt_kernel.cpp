@@ -18,19 +18,26 @@ struct Loaded {
     xrt::device device;
     xrt::uuid uuid;
 };
+/// The device with `xclbin` loaded. One bitstream at a time: XRT refuses to load another
+/// while handles to the current one are open ("Xclbin on card is in use"), so switching
+/// drops this cache's handle; kernels and buffers of the old bitstream must be released
+/// by then (XrtKernel::get keeps only weak references).
 Loaded& loaded(const std::string& xclbin) {
     static std::mutex mu;
-    static std::map<std::string, Loaded> cache;  // one device handle, xclbin loaded once
+    static std::string current;
+    static Loaded cache;
     std::lock_guard<std::mutex> g(mu);
-    auto it = cache.find(xclbin);
-    if (it == cache.end()) {
+    if (current != xclbin) {
+        cache = Loaded{};
+        current.clear();
         const char* idx = std::getenv("HETEROLLM_XRT_DEVICE");
         Loaded l;
         l.device = xrt::device(idx ? static_cast<unsigned>(std::atoi(idx)) : 0u);
         l.uuid = l.device.load_xclbin(xclbin);
-        it = cache.emplace(xclbin, std::move(l)).first;
+        cache = std::move(l);
+        current = xclbin;
     }
-    return it->second;
+    return cache;
 }
 }  // namespace
 
@@ -45,10 +52,14 @@ XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) 
 
 std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::string& kernel_name) {
     static std::mutex mu;
-    static std::map<std::string, std::shared_ptr<XrtKernel>> cache;
+    static std::map<std::string, std::weak_ptr<XrtKernel>> cache;  // alive while a wrapper holds it
     std::lock_guard<std::mutex> g(mu);
-    auto& k = cache[xclbin + "|" + kernel_name];
-    if (!k) k.reset(new XrtKernel(xclbin, kernel_name));
+    auto& w = cache[xclbin + "|" + kernel_name];
+    std::shared_ptr<XrtKernel> k = w.lock();
+    if (!k) {
+        k.reset(new XrtKernel(xclbin, kernel_name));
+        w = k;
+    }
     return k;
 }
 
