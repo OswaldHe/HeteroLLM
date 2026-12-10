@@ -26,6 +26,8 @@ case "$KERNEL" in
   hmt)    XO=hmt/hmt.xo;                CFG=hmt/hmt_link.cfg;                OUT=hmt/hmt.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
+# HLS=1: regenerate the .xo first (make hls-u55c-$KERNEL).
+[ -n "$HLS" ] && (cd "$ROOT/kernels" && make hls-u55c-$KERNEL)
 R=$ROOT/kernels/rapidstream
 W=$R/work.$KERNEL
 rm -rf "$W" && mkdir -p "$W"

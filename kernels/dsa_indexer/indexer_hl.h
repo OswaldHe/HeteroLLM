@@ -253,6 +253,18 @@ void dsa_score(const int L_pad, tapa::istreams<float, DSA_KCH>& part_in, tapa::o
     }
 }
 
+static_assert(DSA_SLANES == 16, "lane masks are 16 bits");
+// Number of set bits of a lane mask (a balanced adder tree when unrolled).
+inline ap_uint<5> dsa_popcount(ap_uint<16> m) {
+#pragma HLS inline
+    ap_uint<5> c = 0;
+    for (int j = 0; j < 16; ++j) {
+#pragma HLS unroll
+        c += m[j];
+    }
+    return c;
+}
+
 // Histogram of digit `shift` over the stored keys whose higher digits equal `prefix`
 // (all keys when shift == 24); 4 copies per lane hide the BRAM update latency.
 void dsa_hist(const int L, const int lines, const int shift, const ap_uint<32> prefix,
@@ -336,27 +348,37 @@ void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa
     // prefix = K-th largest key; `need` keys equal to it are taken, lowest ids first.
     int ids_buf[DSA_SLANES][DSA_TOP_K / DSA_SLANES];
 #pragma HLS array_partition variable=ids_buf complete dim=1
-    int n_out = 0, n_eq = 0;
+    int n_out = 0;
+    int remaining = need;  // ties still to take (lowest ids first)
     for (int i = 0; i < lines; ++i) {
 #pragma HLS pipeline II=1
 #pragma HLS dependence variable=ids_buf inter false
-        bool take[DSA_SLANES];
-        ap_uint<5> rank[DSA_SLANES];  // taken lanes before lane j in this line
-#pragma HLS array_partition variable=take complete
-#pragma HLS array_partition variable=rank complete
-        int eq_seen = n_eq;
-        ap_uint<5> cnt = 0;
+        // Per-lane counts are popcounts of masked lane vectors (balanced trees), not a
+        // running count through the 16 lanes (a 20-level carry chain at -6 ns slack).
+        ap_uint<DSA_SLANES> gt = 0, eq = 0;
         for (int j = 0; j < DSA_SLANES; ++j) {
 #pragma HLS unroll
             const ap_uint<32> k = keys[i][j];
             const bool valid = i * DSA_SLANES + j < L;
-            const bool eq = valid && k == prefix;
-            take[j] = (valid && k > prefix) || (eq && eq_seen < need);
-            eq_seen += eq ? 1 : 0;
-            rank[j] = cnt;
-            cnt += take[j] ? 1 : 0;
+            gt[j] = valid && k > prefix;
+            eq[j] = valid && k == prefix;
         }
-        n_eq = eq_seen;
+        const ap_uint<5> rem = remaining > DSA_SLANES ? ap_uint<5>(DSA_SLANES) : ap_uint<5>(remaining);
+        ap_uint<DSA_SLANES> take = 0;
+        for (int j = 0; j < DSA_SLANES; ++j) {
+#pragma HLS unroll
+            const ap_uint<5> eq_before = dsa_popcount(eq & ((ap_uint<DSA_SLANES>(1) << j) - 1));
+            take[j] = gt[j] || (eq[j] && eq_before < rem);
+        }
+        const ap_uint<5> n_eq = dsa_popcount(eq);
+        remaining -= n_eq < rem ? int(n_eq) : int(rem);
+        ap_uint<5> rank[DSA_SLANES];  // taken lanes before lane j in this line
+#pragma HLS array_partition variable=rank complete
+        for (int j = 0; j < DSA_SLANES; ++j) {
+#pragma HLS unroll
+            rank[j] = dsa_popcount(take & ((ap_uint<DSA_SLANES>(1) << j) - 1));
+        }
+        const ap_uint<5> cnt = dsa_popcount(take);
         // Taken ids go to consecutive positions, which fall in distinct banks: bank b
         // receives the taken lane of rank (b - n_out) mod 16, one static write per bank.
         for (int b = 0; b < DSA_SLANES; ++b) {
