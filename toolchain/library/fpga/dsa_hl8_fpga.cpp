@@ -51,6 +51,7 @@ protected:
         out.resize({B, kK});
         const std::string& bit = tapa_df::bitstream();
         std::vector<int8_t> q8(kH * kD);
+        std::vector<int32_t> qp(kH / 2 * kD);  // head pairs packed for the kernel's DSPs
         std::vector<int> sq(kH);
         std::vector<int32_t> W(kH);
         for (size_t b = 0; b < B; ++b) {
@@ -60,13 +61,18 @@ protected:
                 int8_quantize(qb + h * kD, kD, sq[h], q8.data() + h * kD);
             }
             int8_weights(q.field_data<float>(1, here()) + b * kH, sq.data(), kH, W.data());
+            // group g, pair p (heads 16 g + 2 p, +1), dim d -> word (g * 8 + p) * 128 + d
+            for (size_t hp = 0; hp < kH / 2; ++hp)
+                for (size_t d = 0; d < kD; ++d)
+                    qp[hp * kD + d] = (static_cast<int32_t>(q8[(2 * hp) * kD + d]) << k::D8_PACK) +
+                                      static_cast<int32_t>(q8[(2 * hp + 1) * kD + d]);
             int32_t* ids = out.data(here()) + b * kK;
             if (fpga::is_xclbin(bit)) {
-                run_xrt_(bit, b, L, L_pad, q8, W, ids, ph);
+                run_xrt_(bit, b, L, L_pad, qp, W, ids, ph);
                 continue;
             }
             fpga::timed_invoke(k::dsa8_indexer_top, bit, static_cast<int>(L), static_cast<int>(L_pad),
-                               tapa::read_only_mmap<k::d8_line>(reinterpret_cast<k::d8_line*>(q8.data()), kH * kD / 64),
+                               tapa::read_only_mmap<k::d8_qline>(reinterpret_cast<k::d8_qline*>(qp.data()), qp.size() / 16),
                                tapa::read_only_mmap<k::d8_wline>(reinterpret_cast<k::d8_wline*>(W.data()), kH / 16),
                                tapa::read_only_mmap<k::d8_sline>(reinterpret_cast<k::d8_sline*>(shifts_[b].data()),
                                                                  shifts_[b].size() / 64),
@@ -97,11 +103,11 @@ private:
         bo_.resize(B);
     }
 
-    void run_xrt_(const std::string& bit, size_t b, size_t L, size_t L_pad, const std::vector<int8_t>& q8,
+    void run_xrt_(const std::string& bit, size_t b, size_t L, size_t L_pad, const std::vector<int32_t>& qp,
                   const std::vector<int32_t>& W, int32_t* ids, fpga::XrtPhases& ph) {
         auto x = fpga::XrtKernel::get(bit, "dsa8_indexer_top");
         auto& st = bo_[b];
-        constexpr size_t qb = kH * kD, wb = kH * 4, ib = kK * 4;
+        constexpr size_t qb = kH / 2 * kD * 4, wb = kH * 4, ib = kK * 4;
         if (st.keys.empty()) {  // resident until the key index changes
             st.shift = std::make_unique<xrt::bo>(x->buffer(4, shifts_[b].size()));
             fpga::XrtKernel::upload(*st.shift, shifts_[b].data(), shifts_[b].size());
@@ -122,7 +128,7 @@ private:
             st.run.set_arg(5 + k::D8_KCH, *st.ids);
         }
         ph.mark("setup");
-        st.qw->write(q8.data(), qb, 0);
+        st.qw->write(qp.data(), qb, 0);
         st.qw->write(W.data(), wb, qb);
         st.qw->sync(XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
         ph.mark("query");

@@ -27,7 +27,8 @@ namespace lib {
 
 // ---- int8 with power-of-two scales (precision=int8 variants of the indexers) ----
 /// The shift s of an int16 vector: the smallest s >= 0 with every v >> s (arithmetic) in
-/// [-128, 127]; v8 = v >> s.
+/// [-128, 127]; v8 = max(v >> s, -127) (symmetric: a pair of int8 packed 19 bits apart
+/// then fits a DSP's 27-bit operand).
 inline int int8_shift(const int16_t* v, size_t n) {
     int m = 0;
     for (size_t i = 0; i < n; ++i) m = std::max(m, std::abs(static_cast<int>(v[i])));
@@ -36,7 +37,7 @@ inline int int8_shift(const int16_t* v, size_t n) {
     return s;
 }
 inline void int8_quantize(const int16_t* v, size_t n, int s, int8_t* out) {
-    for (size_t i = 0; i < n; ++i) out[i] = static_cast<int8_t>(v[i] >> s);
+    for (size_t i = 0; i < n; ++i) out[i] = static_cast<int8_t>(std::max(v[i] >> s, -127));
 }
 
 // ---- instrumented reference helpers (common.cpp) ---------------------------
