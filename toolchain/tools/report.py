@@ -45,6 +45,11 @@ WORKLOADS = {
             [8192, 32768, 131072, 524288], [4096, 8192, 16384], "decode", _files("dsa")),
     "lserve": ("lserve", "head_dim=128,page_size=16,top_k=64,indexer=fused", "seq_len",
                [16384, 65536, 262144, 1048576], [4096, 8192, 16384], "decode", _files("lserve")),
+    # int8 indexer variants (FPGA kernels indexer_hl8 / lserve_bound8), against the recorded GPU baseline
+    "dsa_int8": ("dsa", "d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,precision=int8,indexer=fused",
+                 "seq_len", [8192, 32768, 131072, 524288], [4096, 8192, 16384], "decode", _files("dsa_int8", gpu="dsa")),
+    "lserve_int8": ("lserve", "head_dim=128,page_size=16,top_k=64,precision=int8,indexer=fused", "seq_len",
+                    [16384, 65536, 262144, 1048576], [4096, 8192, 16384], "decode", _files("lserve_int8", gpu="lserve")),
     "seer_topk": ("seer_topk", "head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fused", "seq_len",
                   [16384, 65536, 262144], [4096, 8192, 16384], "decode", _files("seer_topk", gpu="seer_topk_int")),
     "seer_threshold": ("seer_threshold", "head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000,indexer=fused",
@@ -125,9 +130,24 @@ CATEGORIES = {"RAG": (["bm25_rag", "bm25_rerank"], 1.23, 1.17),
 CROSSOVER = {"dsa": 524288, "lserve": 1048576}  # GPU-only at and beyond
 
 
+# Variants of a workload: a claim counts the best deployment per size (int8 indexers allowed).
+VARIANTS = {"dsa": ("dsa", "dsa_int8"), "lserve": ("lserve", "lserve_int8")}
+
+
+def best_variants(results):
+    best = {}
+    for r in results:
+        base = next((b for b, vs in VARIANTS.items() if r[0] in vs), r[0])
+        key = (base, r[1])
+        if key not in best or r[2] > best[key][2]:
+            best[key] = (base,) + tuple(r[1:])
+    return list(best.values())
+
+
 def claims(results):
     out = ["", "| claim | paper | here | holds |", "| --- | --- | --- | --- |"]
     gm = lambda xs: math.exp(sum(math.log(x) for x in xs) / len(xs))
+    results = best_variants(results)
     for cat, (names, paper_sp, paper_en) in CATEGORIES.items():
         rs = [r for r in results if r[0] in names]
         if not rs:

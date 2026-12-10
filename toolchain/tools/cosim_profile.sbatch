@@ -46,6 +46,8 @@ run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
 for W in $WORKLOADS; do
   case $W in
     dsa)            run dsa dsa dsa_indexer/dsa_hl.xo d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,indexer=fpga seq_len=8192,32768,131072,524288 "" --env batch=1 ;;
+    dsa_int8)       run dsa_int8 dsa dsa_indexer/dsa_hl8.xo d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,precision=int8,indexer=fpga seq_len=8192,16384 "" --env batch=1 ;;
+    lserve_int8)    run lserve_int8 lserve lserve/lserve_bound8.xo head_dim=128,page_size=16,top_k=64,precision=int8,indexer=fpga seq_len=16384,65536,262144 ;;
     lserve)         run lserve lserve lserve/lserve_bound_top.xo head_dim=128,page_size=16,top_k=64,indexer=fpga seq_len=16384,65536,262144,1048576 ;;
     lserve_maxdot)  run lserve_maxdot lserve lserve/lserve-long.xo head_dim=128,top_k=64,variant=maxdot,indexer=fpga seq_len=4096,8192,16384 ;;
     seer_topk)      run seer_topk seer_topk seerattention/seer_topk_hl.xo head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,indexer=fpga seq_len=16384,65536,262144 ;;

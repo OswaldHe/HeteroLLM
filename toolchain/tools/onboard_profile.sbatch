@@ -78,8 +78,10 @@ e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
   local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
   if [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]]; then return; fi
   echo "=== $name ($(date))"
-  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par" --devices dense=hip --plans dense --sweep "$sw" \
-      --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
+  if [ -z "$GPU_SKIP" ]; then
+    $PY tools/profile_pipeline.py --pipeline $pipe --param "$par" --devices dense=hip --plans dense --sweep "$sw" \
+        --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
+  fi
   [ -f "$xb" ] || { echo "SKIP $name FPGA: no $xb"; return; }
   $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=fpga" --devices dense=hip,df=tapa,bitstream=$xb \
       --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" \
@@ -88,6 +90,11 @@ e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
 K=$ROOT/kernels
 e2e dsa            dsa d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048 seq_len=8192,32768,131072,524288 \
                    $K/dsa_indexer/dsa_hl.xclbin "" --env batch=1
+# int8 indexers: the GPU-FPGA plan only (the GPU-only plan is the int16 baseline above)
+GPU_SKIP=1 e2e dsa_int8 dsa d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,precision=int8 seq_len=8192,32768,131072,524288 \
+                   $K/dsa_indexer/dsa_hl8.xclbin "" --env batch=1
+GPU_SKIP=1 e2e lserve_int8 lserve head_dim=128,page_size=16,top_k=64,precision=int8 seq_len=16384,65536,262144,1048576 \
+                   $K/lserve/lserve_bound8.xclbin
 e2e dsa_manual16   dsa d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048 seq_len=8192,32768,131072 \
                    $K/dsa_indexer/indexer_kernel.xclbin "" --env batch=1
 e2e lserve         lserve head_dim=128,page_size=16,top_k=64 seq_len=16384,65536,262144,1048576 $K/lserve/lserve_bound_top.xclbin
