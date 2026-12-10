@@ -25,8 +25,8 @@ case "$KERNEL" in
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
-# HLS=1: regenerate the .xo first (make hls-u55c-$KERNEL).
-[ -n "$HLS" ] && (cd "$ROOT/kernels" && make hls-u55c-$KERNEL)
+# HLS=1: regenerate the .xo first, even if it is newer than its sources (e.g. another HLS release).
+[ -n "$HLS" ] && (cd "$ROOT/kernels" && make -B hls-u55c-$KERNEL)
 xilinx_tools impl
 R=$ROOT/kernels/rapidstream
 W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not collide

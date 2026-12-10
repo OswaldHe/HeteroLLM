@@ -33,7 +33,7 @@ case "$KERNEL" in
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
 if [ -z "$LINK_ONLY" ]; then  # LINK_ONLY=1: the .xo is built and tested; only v++ link
-cd "$ROOT/kernels" && make hls-u55c-$KERNEL
+cd "$ROOT/kernels" && make -B hls-u55c-$KERNEL  # regenerate with this HLS release
 date
 # The cosim test is built from a snapshot of HEAD (a detached worktree in node-local
 # scratch), so edits in the working tree while the job runs cannot break it.
