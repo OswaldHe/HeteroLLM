@@ -112,18 +112,27 @@ def mapping(plan, graph):
 
 # The paper's end-to-end claims (Sec. VII): geomean speedup over GPU-only per category,
 # and the context length from which GPU-only is the better deployment.
-CATEGORIES = {"RAG": (["bm25_rag", "bm25_rerank"], 1.23), "sparse attention": (["dsa", "lserve", "seer_topk", "seer_threshold"], 1.13),
-              "recurrent memory": (["hmt"], 1.66)}
+# (workloads, geomean speedup, geomean energy reduction); MemAgent (recurrent) is not implemented here.
+CATEGORIES = {"RAG": (["bm25_rag", "bm25_rerank"], 1.23, 1.17),
+              "sparse attention": (["dsa", "lserve", "seer_topk", "seer_threshold"], 1.13, 1.27),
+              "recurrent memory": (["hmt"], 1.66, 2.70)}
 CROSSOVER = {"dsa": 524288, "lserve": 1048576}  # GPU-only at and beyond
 
 
 def claims(results):
     out = ["", "| claim | paper | here | holds |", "| --- | --- | --- | --- |"]
-    for cat, (names, paper) in CATEGORIES.items():
-        sp = [r[2] for r in results if r[0] in names]
-        if sp:
-            g = math.exp(sum(math.log(x) for x in sp) / len(sp))
-            out.append(f"| {cat} geomean speedup ({len(sp)} points) | {paper:.2f}x | {g:.2f}x | {'yes' if g >= paper else 'no'} |")
+    gm = lambda xs: math.exp(sum(math.log(x) for x in xs) / len(xs))
+    for cat, (names, paper_sp, paper_en) in CATEGORIES.items():
+        rs = [r for r in results if r[0] in names]
+        if not rs:
+            continue
+        for what, i, paper in (("speedup", 2, paper_sp), ("energy reduction", 3, paper_en)):
+            g = gm([r[i] for r in rs])
+            out.append(f"| {cat} geomean {what} ({len(rs)} points) | {paper:.2f}x | {g:.2f}x | {'yes' if g >= paper else 'no'} |")
+    man = [r[5] for r in results if r[5]]
+    if man:
+        g = gm(man)
+        out.append(f"| at least the manual GPU-FPGA deployment ({len(man)} points) | 1.03x | {g:.2f}x | {'yes' if g >= 1.0 else 'no'} |")
     for name, cross in CROSSOVER.items():
         rs = [r for r in results if r[0] == name]
         if rs:
@@ -142,7 +151,7 @@ def main():
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     cache = os.path.join(os.path.expanduser("~"), ".cache", "heterollm", "counts")
-    results = []  # (workload, size, speedup, energy reduction, FPGA in the deployed plan)
+    results = []  # (workload, size, speedup, energy reduction, FPGA in the deployed plan, vs manual)
     lines = ["| workload | size | deployed mapping | latency | energy | speedup vs GPU | energy reduction | vs manual | source |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for name, (pipe, params, key, sizes, samples, scope, files) in WORKLOADS.items():
@@ -171,7 +180,7 @@ def main():
                          f"{gpu.energy_j / best.energy_j if best.energy_j else float('nan'):.2f}x | {vs_man} | {src} |")
             print(lines[-1], flush=True)
             results.append((name, size, gpu.total_s / best.total_s, gpu.energy_j / best.energy_j if best.energy_j else float("nan"),
-                            any(loc == "df" for loc in best.plan["stages"].values())))
+                            any(loc == "df" for loc in best.plan["stages"].values()), man.total_s / best.total_s if man else None))
     lines += claims(results)
     text = "\n".join(lines) + "\n"
     if args.out:
