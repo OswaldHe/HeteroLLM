@@ -43,6 +43,8 @@ protected:
         const size_t B = idx.dim(0), L = idx.dim(1);
         if (L > static_cast<size_t>(k::DSA_MAX_L)) throw NotImplementedError("FPGA indexer: at most 512K tokens");
         const size_t L_pad = (L + k::DSA_KCH - 1) / k::DSA_KCH * k::DSA_KCH;
+        if (idx.version() != version_ && keys_.size() == B && idx.changed_from(version_) == DataBase::kUnchanged)
+            version_ = idx.version();  // a new version with the same keys: packed and resident ones stay
         if (idx.version() != version_ || keys_.size() != B) pack_(idx, L_pad);
         out.resize({B, static_cast<size_t>(k::DSA_TOP_K)});
         const std::string& bit = tapa_df::bitstream();

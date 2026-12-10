@@ -162,6 +162,7 @@ public:
         if (impl_kind == KernelImpl::NONE)
             throw NotImplementedError("stage '" + name() + "' has no kernel for " + to_string(loc) +
                                       " (implement run_" + (loc == Location::DF ? "df" : "dense") + "_kernel)");
+        const std::vector<uint64_t> in_versions{ins.version()...};
         (outs.bind(loc), ...);
 
         perf::Session* ps = perf::session_ptr();
@@ -183,6 +184,13 @@ public:
             std::fprintf(stderr, "stage %s: wall %.1f us, of which %.1f us simulation replaced by %.1f us\n", name().c_str(),
                          last_us_, sim.first, sim.second);
         last_us_ = last_us_ - sim.first + sim.second;
+        // The same input versions on the same device and kernel as the previous run: the
+        // (deterministic) outputs are bitwise the same, so consumers keep cached device layouts.
+        if (sizeof...(Ins) > 0 && in_versions == last_in_versions_ && loc == last_loc_ && impl_kind == last_impl_)
+            (outs.set_changed_from(DataBase::kUnchanged), ...);
+        last_in_versions_ = in_versions;
+        last_loc_ = loc;
+        last_impl_ = impl_kind;
         if (ps) {
             (record_traffic_(*ps, ins, true), ...);
             (record_traffic_(*ps, outs, false), ...);
@@ -212,6 +220,10 @@ protected:
     }
 
 private:
+    std::vector<uint64_t> last_in_versions_;  // inputs, device and kernel of the previous run
+    Location last_loc_ = Location::HOST;
+    KernelImpl last_impl_ = KernelImpl::NONE;
+
     template <typename D> void require_resident_(const D& d, Location loc) const {
         if (!d.resident_on(loc))
             throw LocationError("stage '" + name() + "' on " + to_string(loc) + " consumes " + d.type_name() +

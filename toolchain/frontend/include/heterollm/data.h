@@ -13,6 +13,7 @@
 #ifndef HETEROLLM_DATA_H_
 #define HETEROLLM_DATA_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -221,11 +222,30 @@ public:
         residency_ = loc_bit(l);
         home_ = l;
         ++version_;
+        note_change_();
     }
 
     /// Incremented whenever the content may change (production, host writes);
     /// kernels use it to cache device-specific layouts of persistent data.
     uint64_t version() const { return version_; }
+
+    /// First leading row from which the content may differ from version `since`:
+    /// kUnchanged if it is the same, 0 if anything may differ. Rows count along the
+    /// dimension the producer and its consumers grow (tokens, pages, blocks); kernels
+    /// that cache device layouts re-pack and upload only from there.
+    static constexpr size_t kUnchanged = static_cast<size_t>(-1);
+    size_t changed_from(uint64_t since) const {
+        if (since == version_) return kUnchanged;
+        if (since > version_ || version_ - since > changes_.size()) return 0;
+        size_t m = kUnchanged;
+        for (auto it = changes_.end() - static_cast<long>(version_ - since); it != changes_.end(); ++it)
+            m = std::min(m, it->second);
+        return m;
+    }
+    /// The producer of the current version narrows its change record (default: everything).
+    void set_changed_from(size_t row) {
+        if (!changes_.empty() && changes_.back().first == version_) changes_.back().second = row;
+    }
 
     // ---- raw host interop (Python boundary, tests) -------------------------
     void set_field_from_host(size_t i, const void* src, DType dtype, const std::vector<size_t>& shape,
@@ -238,6 +258,7 @@ public:
         resize_field_(i, shape);
         write_from_host_(f, dst, src);
         ++version_;
+        note_change_();
     }
 
     void read_field_to_host(size_t i, void* dst) const {
@@ -319,10 +340,16 @@ private:
         residency_ |= loc_bit(dst);
     }
 
+    void note_change_() {  // the newest versions' change records, consecutive
+        changes_.emplace_back(version_, 0);
+        if (changes_.size() > 16) changes_.erase(changes_.begin());
+    }
+
     std::vector<Field> fields_;
     Location home_ = Location::HOST;
     uint8_t residency_ = loc_bit(Location::HOST);
     uint64_t version_ = 0;
+    std::vector<std::pair<uint64_t, size_t>> changes_;  // (version, first changed row)
 };
 
 // ---------------------------------------------------------------------------

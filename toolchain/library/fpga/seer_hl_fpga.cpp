@@ -36,6 +36,10 @@ public:
     /// Packs the keys when the memory version changed; true if it did.
     bool pack(const GateKeys16& g, Location here) {
         if (g.version() == version_) return false;
+        if (g.changed_from(version_) == DataBase::kUnchanged) {  // a new version, same keys
+            version_ = g.version();
+            return false;
+        }
         n_ = g.dim(0);
         kpc_ = std::max<size_t>(1, (n_ + k::SV_CH - 1) / k::SV_CH);
         const int16_t* src = g.data(here);

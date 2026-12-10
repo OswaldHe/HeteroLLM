@@ -44,6 +44,10 @@ protected:
         const size_t P = idx.dim(0), D = idx.dim(2);
         if (D != static_cast<size_t>(LB_DIM)) throw NotImplementedError("FPGA LServe kernel needs head_dim 128");
         fpga::XrtPhases ph("lserve");
+        if (idx.version() != packed_version_ && idx.changed_from(packed_version_) == DataBase::kUnchanged) {
+            if (xrt_version_ == packed_version_) xrt_version_ = idx.version();  // resident pages still valid
+            packed_version_ = idx.version();
+        }
         if (idx.version() != packed_version_) pack_(idx);
         ph.mark("pack");
         const int16_t* qi = q.field_data<int16_t>(1, here());
@@ -162,6 +166,10 @@ protected:
         const size_t L = keys.dim(0), D = keys.dim(1);
         if (D != static_cast<size_t>(lk::HEAD_DIM)) throw NotImplementedError("LServe-long kernel needs head_dim 128");
         const int16_t* qi = q.field_data<int16_t>(1, here());
+        if (keys.version() != packed_version_ && keys.changed_from(packed_version_) == DataBase::kUnchanged) {
+            if (xrt_version_ == packed_version_) xrt_version_ = keys.version();
+            packed_version_ = keys.version();
+        }
         if (keys.version() != packed_version_) pack_(keys);
         // Sentinel: minimal dot product with this query (padding keys and the appended key).
         std::vector<int16_t> sentinel(D);

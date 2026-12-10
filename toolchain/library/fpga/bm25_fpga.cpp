@@ -48,6 +48,10 @@ public:
 protected:
     void run_df_kernel(const BM25Index& idx, const QueryTokens& q, DocIds& out) override {
         const size_t N = idx.num_docs();
+        if (idx.version() != packed_version_ && idx.changed_from(packed_version_) == DataBase::kUnchanged) {
+            if (xrt_version_ == packed_version_) xrt_version_ = idx.version();  // same index: still resident
+            packed_version_ = idx.version();
+        }
         if (idx.version() != packed_version_) pack_(idx);
         const QueryTermSet query(q.data(here()), q.numel());
         std::vector<uint64_t> bitmap(query.bits);  // 65536 bits = 128 lines of 512 bits, little-endian words

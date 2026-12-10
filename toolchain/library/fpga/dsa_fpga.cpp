@@ -45,6 +45,11 @@ protected:
         if (L % 16 || L < static_cast<size_t>(TOP_K))
             throw NotImplementedError("FPGA indexer needs seq_len >= " + std::to_string(TOP_K) +
                                       " and a multiple of 16, got " + std::to_string(L));
+        if (idx.version() != packed_version_ && packed_.size() == B && idx.changed_from(packed_version_) == DataBase::kUnchanged) {
+            for (auto& st : xrt_state_)  // the same keys: resident ones stay valid
+                if (st.version == packed_version_) st.version = idx.version();
+            packed_version_ = idx.version();
+        }
         if (idx.version() != packed_version_ || packed_.size() != B) pack_keys_(idx);
         out.resize({B, static_cast<size_t>(TOP_K)});
         const int16_t* qi = q.data(here());

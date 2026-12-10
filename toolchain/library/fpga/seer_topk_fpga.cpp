@@ -44,6 +44,10 @@ protected:
         const size_t N = g.dim(0), D = g.dim(1);
         if (D != static_cast<size_t>(layout::kDim)) throw NotImplementedError("Seer kernels need d_gate 128");
         const int16_t* qi = q.field_data<int16_t>(2, here());
+        if (g.version() != version_ && g.changed_from(version_) == DataBase::kUnchanged) {  // same keys
+            if (xrt_version_ == version_) xrt_version_ = g.version();
+            version_ = g.version();
+        }
         if (g.version() != version_) {
             const size_t need = (N + layout::kChannels - 1) / layout::kChannels;
             lpc_ = static_cast<int>((need + 16 + 127) / 128 * 128 - 16);

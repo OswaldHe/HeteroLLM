@@ -36,6 +36,10 @@ protected:
     void run_df_kernel(const GateKeys16& g, const SeerQuery& q, BlockIds& out) override {
         const size_t N = g.dim(0);
         if (g.dim(1) != static_cast<size_t>(layout::kDim)) throw NotImplementedError("Seer kernels need d_gate 128");
+        if (g.version() != version_ && g.changed_from(version_) == DataBase::kUnchanged) {  // same keys
+            if (xrt_version_ == version_) xrt_version_ = g.version();
+            version_ = g.version();
+        }
         if (g.version() != version_) {
             lpc_ = static_cast<int>((N + layout::kChannels * 16 - 1) / (layout::kChannels * 16) * 16);
             if (lpc_ > k::MAX_LEN_PER_CNL) throw NotImplementedError("too many gate keys for the Seer kernel");
