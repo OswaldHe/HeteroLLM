@@ -261,6 +261,11 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   time plus a launch overhead (`HETEROLLM_COSIM_LAUNCH_US`, default 15 us).
   Kernels with floating-point datapaths (HMT, BM25) simulate slowly, so they
   are profiled at small sizes and extrapolated along the size axis.
+  Kernels that a plain v++ link cannot route on the U55C (the placer crowds
+  one SLR: DSA, Engram) go through `tools/rapidstream_flow.sbatch`, which
+  floorplans the TAPA tasks over the device's 2 x 3 slots with RapidStream
+  (`kernels/rapidstream/`, per-kernel cell assignments in
+  `floorplan_<kernel>.json`) and pipelines the inter-slot streams.
 - **GPU↔FPGA P2P.** With a deployment bitstream installed, DF buffers up to
   `HETEROLLM_P2P_MAX_MB` (default 4 MB: queries, ids, outputs) are XRT p2p
   buffers in U55C HBM, mapped for the host and registered with the GPU
