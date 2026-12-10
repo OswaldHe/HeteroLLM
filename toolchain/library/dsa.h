@@ -13,6 +13,11 @@
 #define HETEROLLM_LIBRARY_DSA_H_
 
 #include "common.h"
+#include <string>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cmath>
 
 namespace heterollm {
 namespace lib {
@@ -25,9 +30,43 @@ struct Config {
     size_t heads = 16;        ///< attention heads
     size_t top_k = 2048;
     float index_scale = 64.0f;  ///< int16 quantization scale of key index vectors / index queries
+    /// Lightning-indexer precision: "int16" (q, k as int16, float head sum in head order) or
+    /// "int8" (q, k scaled per vector by a power of two into int8, exact fixed-point head sum;
+    /// see int8_shift / int8_weights; the U55C int8 indexer).
+    std::string precision = "int16";
     uint64_t seed = 0;
     static Config from(const runtime::Params& p);
+    bool int8() const { return precision == "int8"; }
 };
+
+/// precision=int8: the shift s of a vector v (int16): the smallest s >= 0 with every
+/// v >> s (arithmetic) in [-128, 127]; v8 = v >> s.
+inline int int8_shift(const int16_t* v, size_t n) {
+    int m = 0;
+    for (size_t i = 0; i < n; ++i) m = std::max(m, std::abs(static_cast<int>(v[i])));
+    int s = 0;
+    while ((m >> s) > 127) ++s;
+    return s;
+}
+inline void int8_quantize(const int16_t* v, size_t n, int s, int8_t* out) {
+    for (size_t i = 0; i < n; ++i) out[i] = static_cast<int8_t>(v[i] >> s);
+}
+/// Fixed-point head weights W_h = round(w_h 2^(sq_h + F)) with F (returned, in [-30, 60]) the
+/// largest that keeps every |W_h| below 2^23. Scores are then
+/// ldexp(float(sum_h W_h max(q8_h . k8_t, 0)), s_t - F).
+inline int int8_weights(const float* w, const int* sq, size_t H, int32_t* W) {
+    double m = 0.0;
+    for (size_t h = 0; h < H; ++h) m = std::max(m, std::fabs(std::ldexp(static_cast<double>(w[h]), sq[h])));
+    int F = 60;
+    if (m > 0.0) {
+        int e = 0;
+        std::frexp(m, &e);  // m < 2^e
+        F = std::min(60, std::max(-30, 23 - e));
+    }
+    for (size_t h = 0; h < H; ++h)
+        W[h] = static_cast<int32_t>(std::llround(std::ldexp(static_cast<double>(w[h]), sq[h] + F)));
+    return F;
+}
 
 /// Latent KV cache c_kv [B, L, d_latent].
 class LatentKV : public Memory<float> {
@@ -93,7 +132,7 @@ private:
 class LightningIndexer : public ComputeRel<KeyIndex, Query, IndexScore> {
 public:
     explicit LightningIndexer(const Config& c) : cfg_(c) {  // q_index and w_index (fields 0, 1)
-        HETEROLLM_NATIVE_DENSE();
+        if (!c.int8()) HETEROLLM_NATIVE_DENSE();  // the GPU indexer computes the int16 definition
         declare_input_fields<Query>(3);
     }
 

@@ -18,6 +18,8 @@ Config Config::from(const runtime::Params& p) {
     c.heads = static_cast<size_t>(p.geti("heads", static_cast<int64_t>(c.heads)));
     c.top_k = static_cast<size_t>(p.geti("top_k", static_cast<int64_t>(c.top_k)));
     c.index_scale = static_cast<float>(p.get("index_scale", c.index_scale));
+    c.precision = p.gets("precision", c.precision);
+    if (c.precision != "int16" && c.precision != "int8") throw FormatError("dsa: precision must be 'int16' or 'int8'");
     c.seed = static_cast<uint64_t>(p.geti("seed", 0));
     return c;
 }
@@ -68,6 +70,31 @@ void LightningIndexer::run_ref_kernel(const KeyIndex& idx, const Query& q, Index
     const int16_t* qi = q.data(here());
     const float* w = q.field_data<float>(1, here());
     float* out = s.data(here());
+    if (cfg_.int8()) {  // power-of-two int8 scaling per vector, exact fixed-point head sum
+        std::vector<int8_t> q8(H * Di), k8(Di);
+        std::vector<int> sq(H);
+        std::vector<int32_t> W(H);
+        for (size_t b = 0; b < B; ++b) {
+            for (size_t h = 0; h < H; ++h) {
+                sq[h] = int8_shift(qi + (b * H + h) * Di, Di);
+                int8_quantize(qi + (b * H + h) * Di, Di, sq[h], q8.data() + h * Di);
+            }
+            const int F = int8_weights(w + b * H, sq.data(), H, W.data());
+            for (size_t l = 0; l < L; ++l) {
+                const int16_t* kl = k + (b * L + l) * Di;
+                const int st = int8_shift(kl, Di);
+                int8_quantize(kl, Di, st, k8.data());
+                int64_t acc = 0;
+                for (size_t h = 0; h < H; ++h) {
+                    int64_t dot = 0;
+                    for (size_t c = 0; c < Di; ++c) dot += q8[h * Di + c] * k8[c];
+                    acc += static_cast<int64_t>(W[h]) * std::max<int64_t>(dot, 0);
+                }
+                out[b * L + l] = std::ldexp(static_cast<float>(acc), st - F);
+            }
+        }
+        return;
+    }
     for (size_t b = 0; b < B; ++b) {
         for (size_t l = 0; l < L; ++l) {
             float total = 0.0f;

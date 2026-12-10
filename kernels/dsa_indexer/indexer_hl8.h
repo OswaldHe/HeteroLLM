@@ -1,0 +1,475 @@
+#ifndef __INDEXER_HL8_H__
+#define __INDEXER_HL8_H__
+// HeteroLLM DSA lightning indexer, int8 variant (precision=int8 in library/dsa.h), with an exact
+// top-K, on the U55C:
+//   k8_t = k16_t >> s_t, q8_h = q16_h >> sq_h   (power-of-two scale per vector, set on the host)
+//   acc_t = sum_h W_h * max(q8_h . k8_t, 0)       (exact int64; W_h = round(w_h 2^(sq_h + F)))
+//   score_t = ldexp(float(acc_t), s_t)            (the definition's ldexp(., s_t - F): same order)
+//   ids = top-K of score, ties to the lower token id, in token order
+//
+// Keys: channel c holds tokens t = D8_KCH i + c (L_pad = L rounded up to a multiple of D8_KCH,
+// padding keys are scored and never selected), 2 lines of 64 int8 each; the shifts s_t (one
+// byte per token, token order, 64 per line) go straight to the score stage.
+// Each channel has 4 head groups of 16 heads. Per cycle a group multiplies 32 key dims by its
+// 16 heads with 256 DSPs: each DSP computes two heads' products, the query values of a head
+// pair packed D8_PACK bits apart against one int8 key element, and the two sums are separated
+// every 8 dims (|sum| < 2^17 below the packing offset). One key per 4 cycles per channel; the
+// 6 channels together 1.5 keys per cycle. Scores leave two per cycle into a 32-lane radix top-K
+// (4 passes of 8-bit digit histograms, the first built as the scores arrive, then a selection pass).
+#include <tapa.h>
+#include <ap_int.h>
+#include <cstdint>
+
+constexpr int D8_HEADS = 64;
+constexpr int D8_DIM = 128;
+constexpr int D8_TOP_K = 2048;
+constexpr int D8_KCH = 6;                            // key channels (HBM ports)
+constexpr int D8_LANES = 64;                         // int8 per 512-bit line
+constexpr int D8_KEY_LINES = D8_DIM / D8_LANES;      // 2 lines per key
+constexpr int D8_HG = 4;                             // head groups per channel
+constexpr int D8_GH = D8_HEADS / D8_HG;              // 16 heads per group
+constexpr int D8_DPC = 32;                           // key dims per cycle
+constexpr int D8_STEPS = D8_DIM / D8_DPC;            // 4 cycles per key per group
+constexpr int D8_PACK = 19;                          // bit offset of a head pair's even head
+constexpr int D8_MAX_L = 1 << 19;                    // 512K scores on chip
+constexpr int D8_SLANES = 32;                        // scores per cycle in the top-k passes
+
+using d8_line = tapa::vec_t<ap_int<8>, D8_LANES>;    // keys, query
+using d8_wline = tapa::vec_t<ap_int<32>, 16>;        // fixed-point head weights, one group per line
+using d8_sline = tapa::vec_t<ap_uint<8>, D8_LANES>;  // key shifts, token order
+using d8_dots = tapa::vec_t<ap_int<24>, D8_GH>;      // a key's int8 dot products with a group's heads
+using d8_pair = tapa::vec_t<float, 2>;               // two scores, token order
+using d8_ids = tapa::vec_t<int, 16>;
+static_assert(D8_STEPS % 2 == 0 && D8_DPC * 2 == D8_LANES, "a key line feeds two steps");
+
+inline ap_uint<32> d8_key(float s) {  // order-preserving unsigned key of a float
+#pragma HLS inline
+    const ap_uint<32> b = tapa::bit_cast<ap_uint<32>>(s);
+    return b[31] ? ap_uint<32>(~b) : ap_uint<32>(b | ap_uint<32>(0x80000000u));
+}
+
+template <typename T>
+void d8_read(const int n, tapa::async_mmap<T>& mem, tapa::ostream<T>& out) {
+#pragma HLS inline
+    for (int i_req = 0, i_resp = 0; i_resp < n;) {
+#pragma HLS pipeline II=1
+        if ((i_req < n) & !mem.read_addr.full()) {
+            mem.read_addr.try_write(i_req);
+            ++i_req;
+        }
+        if (!mem.read_data.empty()) {
+            T tmp;
+            mem.read_data.try_read(tmp);
+            out.write(tmp);
+            ++i_resp;
+        }
+    }
+}
+
+template <typename T, int N>
+void d8_read_bcast(const int n, tapa::async_mmap<T>& mem, tapa::ostreams<T, N>& out) {
+#pragma HLS inline
+    for (int i_req = 0, i_resp = 0; i_resp < n;) {
+#pragma HLS pipeline II=1
+        if ((i_req < n) & !mem.read_addr.full()) {
+            mem.read_addr.try_write(i_req);
+            ++i_req;
+        }
+        if (!mem.read_data.empty()) {
+            T tmp;
+            mem.read_data.try_read(tmp);
+            for (int c = 0; c < N; ++c) {
+#pragma HLS unroll
+                out[c].write(tmp);
+            }
+            ++i_resp;
+        }
+    }
+}
+
+// The query (D8_HEADS x D8_KEY_LINES lines, head-major) and head weights (D8_HG lines) to every channel.
+void d8_read_q(tapa::async_mmap<d8_line>& q_mem, tapa::ostreams<d8_line, D8_KCH>& q_out) {
+    d8_read_bcast<d8_line, D8_KCH>(D8_HEADS * D8_KEY_LINES, q_mem, q_out);
+}
+void d8_read_w(tapa::async_mmap<d8_wline>& w_mem, tapa::ostreams<d8_wline, D8_KCH>& w_out) {
+    d8_read_bcast<d8_wline, D8_KCH>(D8_HG, w_mem, w_out);
+}
+void d8_read_keys(const int L_pad, tapa::async_mmap<d8_line>& key_mem, tapa::ostream<d8_line>& out) {
+    d8_read<d8_line>(L_pad / D8_KCH * D8_KEY_LINES, key_mem, out);
+}
+void d8_read_shift(const int L_pad, tapa::async_mmap<d8_sline>& s_mem, tapa::ostream<d8_sline>& out) {
+    d8_read<d8_sline>((L_pad + D8_LANES - 1) / D8_LANES, s_mem, out);
+}
+
+// ---- one key channel: its keys against all heads, as 4 head groups.
+
+void d8_qw_fan(tapa::istream<d8_line>& q_in, tapa::istream<d8_wline>& w_in, tapa::ostreams<d8_line, D8_HG>& q_out,
+               tapa::ostreams<d8_wline, D8_HG>& w_out) {
+    for (int i = 0; i < D8_HEADS * D8_KEY_LINES; ++i) {
+#pragma HLS pipeline II=1
+        const d8_line l = q_in.read();
+        const int g = i / (D8_GH * D8_KEY_LINES);
+        for (int k = 0; k < D8_HG; ++k) {
+#pragma HLS unroll
+            if (k == g) q_out[k].write(l);
+        }
+    }
+    for (int g = 0; g < D8_HG; ++g) {
+#pragma HLS pipeline II=1
+        const d8_wline l = w_in.read();
+        for (int k = 0; k < D8_HG; ++k) {
+#pragma HLS unroll
+            if (k == g) w_out[k].write(l);
+        }
+    }
+}
+
+void d8_key_fan(const int L_pad, tapa::istream<d8_line>& in, tapa::ostreams<d8_line, D8_HG>& out) {
+    for (int i = 0; i < L_pad / D8_KCH * D8_KEY_LINES; ++i) {
+#pragma HLS pipeline II=1
+        const d8_line l = in.read();
+        for (int g = 0; g < D8_HG; ++g) {
+#pragma HLS unroll
+            out[g].write(l);
+        }
+    }
+}
+
+// One per head group: exact int8 dot products of its 16 heads with each key, 512 MACs per
+// cycle on 256 DSPs (two heads per DSP), D8_STEPS cycles per key.
+void d8_mac(const int L_pad, tapa::istream<d8_line>& q_in, tapa::istream<d8_line>& key_in,
+            tapa::ostream<d8_dots>& dots_out) {
+    ap_int<27> qp[D8_GH / 2][D8_DIM];  // head pair p: (q[2p] << D8_PACK) + q[2p + 1]
+#pragma HLS array_partition variable=qp complete dim=1
+#pragma HLS array_partition variable=qp cyclic factor=32 dim=2
+#pragma HLS bind_storage variable=qp type=ram_1p impl=lutram
+    ap_int<8> even[D8_DIM];  // the pair's even head, until its odd head arrives
+#pragma HLS array_partition variable=even complete
+    for (int i = 0; i < D8_GH * D8_KEY_LINES; ++i) {
+#pragma HLS pipeline II=2
+        const d8_line l = q_in.read();
+        const int h = i / D8_KEY_LINES, half = i % D8_KEY_LINES;
+        for (int j = 0; j < D8_LANES; ++j) {
+#pragma HLS unroll
+            const int d = half * D8_LANES + j;
+            if (h % 2 == 0) even[d] = l[j];
+            else qp[h / 2][d] = (ap_int<27>(even[d]) << D8_PACK) + ap_int<27>(l[j]);
+        }
+    }
+    const int n_keys = L_pad / D8_KCH;
+    d8_dots dot;
+    d8_line line;
+    for (int i = 0; i < n_keys * D8_STEPS; ++i) {
+#pragma HLS pipeline II=1
+        const int step = i % D8_STEPS;
+        if (step % 2 == 0) line = key_in.read();
+        const int d0 = step * D8_DPC;
+        for (int p = 0; p < D8_GH / 2; ++p) {
+#pragma HLS unroll
+            ap_int<24> even_sum = 0, odd_sum = 0;
+            for (int g = 0; g < D8_DPC / 8; ++g) {
+#pragma HLS unroll
+                ap_int<38> s = 0;  // 8 packed products: odd head's sum in bits [18:0], even's above
+                for (int j = 0; j < 8; ++j) {
+#pragma HLS unroll
+                    const int d = d0 + g * 8 + j;
+                    const ap_int<35> prod = qp[p][d] * line[(step % 2) * D8_DPC + g * 8 + j];
+#pragma HLS bind_op variable=prod op=mul impl=dsp
+                    s += prod;
+                }
+                const ap_int<D8_PACK> odd = s(D8_PACK - 1, 0);  // sign-extended low field
+                const ap_int<38> ev = (s - ap_int<38>(odd)) >> D8_PACK;
+                even_sum += ap_int<24>(ev);
+                odd_sum += ap_int<24>(odd);
+            }
+            dot[2 * p] = (step == 0 ? ap_int<24>(0) : dot[2 * p]) + even_sum;
+            dot[2 * p + 1] = (step == 0 ? ap_int<24>(0) : dot[2 * p + 1]) + odd_sum;
+        }
+        if (step == D8_STEPS - 1) dots_out.write(dot);
+    }
+}
+
+// One per head group, chained: sum_out = sum_in + sum_h W_h max(dot_h, 0) over the group's
+// 16 heads (exact int64), one key every D8_STEPS cycles (shared multipliers).
+void d8_hsum(const int L_pad, tapa::istream<d8_wline>& w_in, tapa::istream<d8_dots>& dots_in,
+             tapa::istream<ap_int<64>>& sum_in, tapa::ostream<ap_int<64>>& sum_out) {
+    ap_int<32> W[D8_GH];
+#pragma HLS array_partition variable=W complete
+    const d8_wline wl = w_in.read();
+    for (int h = 0; h < D8_GH; ++h) {
+#pragma HLS unroll
+        W[h] = wl[h];
+    }
+    for (int n = 0; n < L_pad / D8_KCH; ++n) {
+#pragma HLS pipeline II=D8_STEPS
+        const d8_dots d = dots_in.read();
+        ap_int<64> total = sum_in.read();
+        for (int h = 0; h < D8_GH; ++h) {
+#pragma HLS unroll
+            const ap_int<24> v = d[h] > 0 ? d[h] : ap_int<24>(0);
+            total += ap_int<64>(W[h]) * v;
+        }
+        sum_out.write(total);
+    }
+}
+
+void d8_seed(const int L_pad, tapa::ostream<ap_int<64>>& out) {
+    for (int n = 0; n < L_pad / D8_KCH; ++n) {
+#pragma HLS pipeline II=1
+        out.write(0);
+    }
+}
+
+void d8_forward(const int L_pad, tapa::istream<ap_int<64>>& in, tapa::ostream<ap_int<64>>& out) {
+    for (int n = 0; n < L_pad / D8_KCH; ++n) {
+#pragma HLS pipeline II=1
+        out.write(in.read());
+    }
+}
+
+void d8_channel(const int L_pad, tapa::istream<d8_line>& q_in, tapa::istream<d8_wline>& w_in,
+                tapa::istream<d8_line>& key_in, tapa::ostream<ap_int<64>>& acc_out) {
+    tapa::streams<d8_line, D8_HG> q_g("q_g");
+    tapa::streams<d8_wline, D8_HG> w_g("w_g");
+    tapa::streams<d8_line, D8_HG, 8> key_g("key_g");
+    tapa::streams<d8_dots, D8_HG, 2> dots_g("dots_g");
+    tapa::streams<ap_int<64>, D8_HG + 1, 8> chain("chain");
+    tapa::task()
+        .invoke<tapa::join>(d8_qw_fan, q_in, w_in, q_g, w_g)
+        .invoke<tapa::join>(d8_key_fan, L_pad, key_in, key_g)
+        .invoke<tapa::join, D8_HG>(d8_mac, L_pad, q_g, key_g, dots_g)
+        .invoke<tapa::join>(d8_seed, L_pad, chain)
+        .invoke<tapa::join, D8_HG>(d8_hsum, L_pad, w_g, dots_g, chain, chain)
+        .invoke<tapa::join>(d8_forward, L_pad, chain, acc_out);
+}
+
+// float(acc) * 2^s: the exponent field moves by s (acc != 0; |acc| < 2^58, no overflow).
+inline float d8_scale(ap_int<64> acc, ap_uint<8> s) {
+#pragma HLS inline
+    const float f = static_cast<float>(acc.to_int64());
+    if (acc == 0) return f;
+    ap_uint<32> b = tapa::bit_cast<ap_uint<32>>(f);
+    b(30, 23) = b(30, 23) + s;
+    return tapa::bit_cast<float>(b);
+}
+
+// Scores in token order, two per cycle: tokens 2i and 2i + 1 come from channels 2i % 6 and
+// 2i % 6 + 1.
+void d8_score(const int L_pad, tapa::istreams<ap_int<64>, D8_KCH>& acc_in, tapa::istream<d8_sline>& shift_in,
+              tapa::ostream<d8_pair>& out) {
+    d8_sline sl;
+    int c0 = 0;
+    for (int i = 0; i < L_pad / 2; ++i) {
+#pragma HLS pipeline II=1
+        const int t = 2 * i;
+        if (t % D8_LANES == 0) sl = shift_in.read();
+        ap_int<64> a0 = 0, a1 = 0;
+        for (int c = 0; c < D8_KCH; c += 2) {
+#pragma HLS unroll
+            if (c == c0) {
+                a0 = acc_in[c].read();
+                a1 = acc_in[c + 1].read();
+            }
+        }
+        d8_pair o;
+        o[0] = d8_scale(a0, sl[t % D8_LANES]);
+        o[1] = d8_scale(a1, sl[(t + 1) % D8_LANES]);
+        out.write(o);
+        c0 = c0 == D8_KCH - 2 ? 0 : c0 + 2;
+    }
+}
+
+static_assert(D8_SLANES == 32 && D8_KCH % 2 == 0, "lane masks are 32 bits; scores arrive in pairs");
+using d8_lanes = ap_uint<D8_SLANES>;
+using d8_count = ap_uint<6>;
+inline d8_count d8_popcount(d8_lanes m) {
+#pragma HLS inline
+    d8_count c = 0;
+    for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+        c += m[j];
+    }
+    return c;
+}
+
+// Histogram of digit `shift` over the stored keys whose higher digits equal `prefix`.
+void d8_hist(const int L, const int lines, const int shift, const ap_uint<32> prefix,
+             ap_uint<32> keys[D8_MAX_L / D8_SLANES][D8_SLANES], ap_uint<21> hist[4][D8_SLANES][256]) {
+#pragma HLS inline off
+    for (int b = 0; b < 256; ++b) {
+#pragma HLS pipeline II=1
+        for (int c = 0; c < 4; ++c)
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                hist[c][j][b] = 0;
+            }
+    }
+    for (int i = 0; i < lines; ++i) {
+#pragma HLS pipeline II=1
+#pragma HLS dependence variable=hist inter false
+        for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+            const ap_uint<32> k = keys[i][j];
+            const bool live = i * D8_SLANES + j < L && (k >> (shift + 8)) == prefix;
+            if (live) hist[i % 4][j][k(shift + 7, shift)]++;
+        }
+    }
+}
+
+void d8_topk(const int L, const int L_pad, tapa::istream<d8_pair>& score_in, tapa::ostream<d8_ids>& ids_out) {
+    static ap_uint<32> keys[D8_MAX_L / D8_SLANES][D8_SLANES];
+#pragma HLS array_partition variable=keys complete dim=2
+#pragma HLS bind_storage variable=keys type=ram_2p impl=uram
+    const int lines = (L + D8_SLANES - 1) / D8_SLANES;
+    ap_uint<21> hist[4][D8_SLANES][256];
+#pragma HLS array_partition variable=hist complete dim=1
+#pragma HLS array_partition variable=hist complete dim=2
+    for (int b = 0; b < 256; ++b) {
+#pragma HLS pipeline II=1
+        for (int c = 0; c < 4; ++c)
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                hist[c][j][b] = 0;
+            }
+    }
+    // Store the keys, two per cycle (distinct lanes), and build the top digit's histogram as
+    // they arrive; copy (c, j) is updated once every 2 x 4 cycles.
+    for (int i = 0; i < L_pad / 2; ++i) {
+#pragma HLS pipeline II=1
+#pragma HLS dependence variable=hist inter false
+#pragma HLS dependence variable=keys inter false
+        const d8_pair p = score_in.read();
+        for (int e = 0; e < 2; ++e) {
+#pragma HLS unroll
+            const int t = 2 * i + e;
+            const ap_uint<32> k = d8_key(p[e]);
+            if (t < lines * D8_SLANES) keys[t / D8_SLANES][t % D8_SLANES] = t < L ? k : ap_uint<32>(0);
+            if (t < L) hist[(t / D8_SLANES) % 4][t % D8_SLANES][k(31, 24)]++;
+        }
+    }
+    ap_uint<32> prefix = 0;
+    int need = D8_TOP_K < L ? D8_TOP_K : L;
+    for (int pass = 0; pass < 4; ++pass) {
+        const int shift = 24 - 8 * pass;
+        if (pass > 0) d8_hist(L, lines, shift, prefix, keys, hist);
+        int above = 0;
+        ap_uint<8> digit = 0;
+        bool found = false;
+        for (int b = 255; b >= 0; --b) {
+#pragma HLS pipeline II=1
+            int count = 0;
+            for (int c = 0; c < 4; ++c)
+                for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                    count += hist[c][j][b];
+                }
+            if (!found && above + count >= need) {
+                digit = b;
+                need -= above;
+                found = true;
+            }
+            above += count;
+        }
+        prefix = (prefix << 8) | digit;
+    }
+    // prefix = the K-th largest key; `need` keys equal to it are taken, lowest ids first.
+    int ids_buf[D8_SLANES][D8_TOP_K / D8_SLANES];
+#pragma HLS array_partition variable=ids_buf complete dim=1
+    int n_out = 0;
+    int remaining = need;
+    for (int i = 0; i < lines; ++i) {
+#pragma HLS pipeline II=1
+#pragma HLS dependence variable=ids_buf inter false
+        d8_lanes gt = 0, eq = 0;
+        for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+            const ap_uint<32> k = keys[i][j];
+            const bool valid = i * D8_SLANES + j < L;
+            gt[j] = valid && k > prefix;
+            eq[j] = valid && k == prefix;
+        }
+        const d8_count rem = remaining > D8_SLANES ? d8_count(D8_SLANES) : d8_count(remaining);
+        d8_lanes take = 0;
+        for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+            const d8_count eq_before = d8_popcount(eq & ((d8_lanes(1) << j) - 1));
+            take[j] = gt[j] || (eq[j] && eq_before < rem);
+        }
+        const d8_count n_eq = d8_popcount(eq);
+        remaining -= n_eq < rem ? int(n_eq) : int(rem);
+        d8_count rank[D8_SLANES];
+#pragma HLS array_partition variable=rank complete
+        for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+            rank[j] = d8_popcount(take & ((d8_lanes(1) << j) - 1));
+        }
+        const d8_count cnt = d8_popcount(take);
+        // Taken ids go to consecutive positions, distinct banks: bank b receives the taken lane
+        // of rank (b - n_out) mod D8_SLANES, one static write per bank.
+        for (int b = 0; b < D8_SLANES; ++b) {
+#pragma HLS unroll
+            const ap_uint<5> o = ap_uint<5>(b - n_out);
+            const int pos = n_out + o;
+            bool hit = false;
+            int id = 0;
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                if (take[j] && rank[j] == o) {
+                    hit = true;
+                    id = i * D8_SLANES + j;
+                }
+            }
+            if (hit && pos < D8_TOP_K) ids_buf[b][pos / D8_SLANES] = id;
+        }
+        n_out += cnt;
+    }
+    for (int r = 0; r < D8_TOP_K / 16; ++r) {
+#pragma HLS pipeline II=1
+        d8_ids out;
+        for (int j = 0; j < 16; ++j) {
+#pragma HLS unroll
+            const int pos = r * 16 + j;
+            out[j] = pos < n_out ? ids_buf[(r % (D8_SLANES / 16)) * 16 + j][r / (D8_SLANES / 16)] : -1;
+        }
+        ids_out.write(out);
+    }
+}
+
+void d8_write_ids(tapa::async_mmap<d8_ids>& id_mem, tapa::istream<d8_ids>& ids_in) {
+    for (int i_req = 0, i_resp = 0; i_resp < D8_TOP_K / 16;) {
+#pragma HLS pipeline II=1 style=stp
+        if ((i_req < D8_TOP_K / 16) & !ids_in.empty() & !id_mem.write_addr.full() & !id_mem.write_data.full()) {
+            id_mem.write_addr.try_write(i_req);
+            d8_ids v;
+            ids_in.try_read(v);
+            id_mem.write_data.try_write(v);
+            ++i_req;
+        }
+        bool ok = false;
+        auto resp = id_mem.write_resp.read(ok);
+        if (ok) i_resp += unsigned(resp) + 1;
+    }
+}
+
+void dsa8_indexer_top(const int L, const int L_pad, tapa::mmap<d8_line> q_mem, tapa::mmap<d8_wline> w_mem,
+                      tapa::mmap<d8_sline> shift_mem, tapa::mmaps<d8_line, D8_KCH> key_mem,
+                      tapa::mmap<d8_ids> topk_id_mem) {
+    tapa::streams<d8_line, D8_KCH> q_fifo("q_fifo");
+    tapa::streams<d8_wline, D8_KCH> w_fifo("w_fifo");
+    tapa::streams<d8_line, D8_KCH, 16> key_fifo("key_fifo");
+    tapa::stream<d8_sline, 4> shift_fifo("shift_fifo");
+    tapa::streams<ap_int<64>, D8_KCH, 32> acc_fifo("acc_fifo");
+    tapa::stream<d8_pair, 64> score_fifo("score_fifo");
+    tapa::stream<d8_ids> ids_fifo("ids_fifo");
+    tapa::task()
+        .invoke<tapa::join>(d8_read_q, q_mem, q_fifo)
+        .invoke<tapa::join>(d8_read_w, w_mem, w_fifo)
+        .invoke<tapa::join>(d8_read_shift, L_pad, shift_mem, shift_fifo)
+        .invoke<tapa::join, D8_KCH>(d8_read_keys, L_pad, key_mem, key_fifo)
+        .invoke<tapa::join, D8_KCH>(d8_channel, L_pad, q_fifo, w_fifo, key_fifo, acc_fifo)
+        .invoke<tapa::join>(d8_score, L_pad, acc_fifo, shift_fifo, score_fifo)
+        .invoke<tapa::join>(d8_topk, L, L_pad, score_fifo, ids_fifo)
+        .invoke<tapa::join>(d8_write_ids, topk_id_mem, ids_fifo);
+}
+
+#endif  // __INDEXER_HL8_H__

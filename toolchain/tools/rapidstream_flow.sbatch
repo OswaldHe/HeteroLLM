@@ -18,6 +18,7 @@ export PLATFORM_REPO_PATHS=/opt/xilinx/platforms:/mnt/nas0/software/Xilinx/platf
 case "$KERNEL" in
   engram) XO=deepseek_engram/engram.xo; CFG=deepseek_engram/engram_link.cfg; OUT=deepseek_engram/engram.xclbin ;;
   dsa-hl) XO=dsa_indexer/dsa_hl.xo;     CFG=dsa_indexer/dsa_hl_link.cfg;     OUT=dsa_indexer/dsa_hl.xclbin ;;
+  dsa-hl8) XO=dsa_indexer/dsa_hl8.xo;   CFG=dsa_indexer/dsa_hl8_link.cfg;    OUT=dsa_indexer/dsa_hl8.xclbin ;;
   hmt)    XO=hmt/hmt.xo;                CFG=hmt/hmt_link.cfg;                OUT=hmt/hmt.xclbin ;;
   seer-topk-hl) XO=seerattention/seer_topk_hl.xo; CFG=seerattention/seer_topk_hl_link.cfg; OUT=seerattention/seer_topk_hl.xclbin ;;
   seer-threshold-hl) XO=seerattention/seer_threshold_hl.xo; CFG=seerattention/seer_threshold_hl_link.cfg; OUT=seerattention/seer_threshold_hl.xclbin ;;

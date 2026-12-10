@@ -118,6 +118,31 @@ TEST_CASE("hw: the U55C 64-head indexer (indexer_hl) selects exactly the functio
     check_close(f.get<dsa::AttnOut>().to_vector(), ref.get<dsa::AttnOut>().to_vector(), 1e-4);
 }
 
+TEST_CASE("hw: the U55C int8 indexer (indexer_hl8) selects exactly the int8 definition's top-k") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_DSA_HL8_BITSTREAM");
+    const bool rtl = bit && std::string(bit).size() > 3 && std::string(bit).substr(std::string(bit).size() - 3) == ".xo";
+    runtime::Env env{{"seq_len", rtl ? 2051 : 8191}, {"batch", 1}};  // padding keys, a partial last line
+    auto p = dsa_params("separate");
+    p.num["index_heads"] = 64;
+    p.str["precision"] = "int8";
+    Pipeline ref = run(p, env, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Plan plan = ref.uniform_plan(Location::HOST);
+    plan.stages.erase("compute_rel");
+    plan.stages.erase("retrieval");
+    plan.stages["compute_rel+retrieval"] = Location::DF;
+    Pipeline f = run(p, env, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    auto a = ref.get<dsa::TopKIds>().to_vector(), b = f.get<dsa::TopKIds>().to_vector();
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    CHECK(a == b);
+    check_close(f.get<dsa::AttnOut>().to_vector(), ref.get<dsa::AttnOut>().to_vector(), 1e-4);
+}
+
 TEST_CASE("hw: the U55C indexer (fused ComputeRel+Retrieval on DF) matches the functional definition") {
     runtime::register_library();
     DeviceGuard guard;

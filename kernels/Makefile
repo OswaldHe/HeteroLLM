@@ -124,6 +124,12 @@ hls-u55c-dsa-hl: dsa_indexer/dsa_hl.xo
 xclbin-u55c-dsa-hl: dsa_indexer/dsa_hl.xo dsa_indexer/dsa_hl_link.cfg
 	$(VPP) --link --target hw --platform $(PLATFORM) --config dsa_indexer/dsa_hl_link.cfg --temp_dir dsa_indexer/_x.dsa_hl \
 		--log_dir dsa_indexer/_x.dsa_hl/logs --report_dir dsa_indexer/_x.dsa_hl/reports -o dsa_indexer/dsa_hl.xclbin $<
+dsa_indexer/dsa_hl8.xo: dsa_indexer/indexer_hl8.h
+	$(TOOL) --work-dir dsa_indexer/work.dsa_hl8 compile --top dsa8_indexer_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-dsa-hl8: dsa_indexer/dsa_hl8.xo
+xclbin-u55c-dsa-hl8: dsa_indexer/dsa_hl8.xo dsa_indexer/dsa_hl8_link.cfg
+	$(VPP) --link --target hw --platform $(PLATFORM) --config dsa_indexer/dsa_hl8_link.cfg --temp_dir dsa_indexer/_x.dsa_hl8 \
+		--log_dir dsa_indexer/_x.dsa_hl8/logs --report_dir dsa_indexer/_x.dsa_hl8/reports -o dsa_indexer/dsa_hl8.xclbin $<
 
 # HeteroLLM SeerAttention topk indexer (seerattention/seer_hl.h): resident keys, 16 channels.
 seerattention/seer_topk_hl.xo: seerattention/seer_hl.h
