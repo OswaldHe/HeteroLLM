@@ -43,7 +43,9 @@ protected:
     void run_df_kernel(const PageMinMax& idx, const AttnQuery& q, BlockIds& out) override {
         const size_t P = idx.dim(0), D = idx.dim(2);
         if (D != static_cast<size_t>(LB_DIM)) throw NotImplementedError("FPGA LServe kernel needs head_dim 128");
+        fpga::XrtPhases ph("lserve");
         if (idx.version() != packed_version_) pack_(idx);
+        ph.mark("pack");
         const int16_t* qi = q.field_data<int16_t>(1, here());
         std::vector<int32_t> ids(LB_TOP_K);
         const std::string& bit = tapa_df::bitstream();
@@ -64,10 +66,14 @@ protected:
                 run_.set_arg(3 + LB_CHANNELS, ids_.bo);
                 xrt_version_ = packed_version_;
             }
+            ph.mark("setup");
             q_.write(qi, LB_DIM * 2);
+            ph.mark("query");
             run_.start();
             run_.wait();
+            ph.mark("run");
             ids_.read(ids.data(), LB_TOP_K * 4);
+            ph.mark("ids");
         } else {
             std::vector<lb_line> qv(LB_CHUNKS);
             for (int c = 0; c < LB_CHUNKS; ++c)
@@ -84,6 +90,7 @@ protected:
         const size_t k = std::min(k_, n);
         out.resize({k});
         std::copy(ids.begin(), ids.begin() + static_cast<long>(k), out.data(here()));
+        ph.mark("out");
     }
 
 private:

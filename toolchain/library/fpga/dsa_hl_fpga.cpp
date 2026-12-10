@@ -84,6 +84,7 @@ private:
     }
 
     void run_xrt_(const std::string& bit, size_t b, size_t L, size_t L_pad, const Query& q, TopKIds& out) {
+        fpga::XrtPhases ph("dsa");
         auto x = fpga::XrtKernel::get(bit, "dsa_indexer_top");
         auto& st = bo_[b];
         if (st.keys.empty())  // resident until the key index changes
@@ -91,6 +92,7 @@ private:
                 st.keys.push_back(x->buffer(4 + c, keys_[b][c].size() * 2));
                 fpga::XrtKernel::upload(st.keys.back(), keys_[b][c].data(), keys_[b][c].size() * 2);
             }
+        ph.mark("setup");
         const size_t qb = k::DSA_HEADS * k::DSA_DIM * 2, wb = k::DSA_HEADS * 4, ib = k::DSA_TOP_K * 4;
         // B == 1 with P2P DF buffers: query, weights and ids are used in place.
         auto* q_p2p = fpga::as_p2p(q.field(0).replicas[static_cast<size_t>(Location::DF)].get());
@@ -110,8 +112,11 @@ private:
         }
         fpga::XrtKernel::upload(*st.q, q.data(here()) + b * k::DSA_HEADS * k::DSA_DIM, qb);
         fpga::XrtKernel::upload(*st.w, q.field_data<float>(1, here()) + b * k::DSA_HEADS, wb);
+        ph.mark("query");
         launch_(*x, L, L_pad, *st.q, *st.w, st.keys, *st.ids);
+        ph.mark("run");
         fpga::XrtKernel::download(*st.ids, out.data(here()) + b * k::DSA_TOP_K, ib);
+        ph.mark("ids");
     }
 
     static void launch_(fpga::XrtKernel& x, size_t L, size_t L_pad, xrt::bo& qb, xrt::bo& wb, std::vector<xrt::bo>& keys,

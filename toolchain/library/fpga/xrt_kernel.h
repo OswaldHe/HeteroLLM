@@ -260,6 +260,29 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     return ns;
 }
 
+/// Wall time per phase of a wrapper's board path, printed per call to stderr when
+/// HETEROLLM_XRT_VERBOSE is set (e.g. "lserve: pack 0.1 setup 0.0 query 9.8 run 21.3 ids 8.7 us").
+class XrtPhases {
+public:
+    explicit XrtPhases(const char* name)
+        : name_(name), on_(std::getenv("HETEROLLM_XRT_VERBOSE") != nullptr), t_(std::chrono::steady_clock::now()) {}
+    void mark(const char* phase) {
+        if (!on_) return;
+        const auto t = std::chrono::steady_clock::now();
+        text_ += std::string(" ") + phase + " " + std::to_string(std::chrono::duration<double, std::micro>(t - t_).count());
+        t_ = t;
+    }
+    ~XrtPhases() {
+        if (on_) std::fprintf(stderr, "%s:%s us\n", name_, text_.c_str());
+    }
+
+private:
+    const char* name_;
+    bool on_;
+    std::chrono::steady_clock::time_point t_;
+    std::string text_;
+};
+
 /// The XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0) with `xclbin` loaded.
 xrt::device& loaded_device(const std::string& xclbin);
 

@@ -82,7 +82,9 @@ public:
 protected:
     void run_df_kernel(const GateKeys16& g, const SeerQuery& q, BlockIds& out) override {
         if (g.dim(1) != static_cast<size_t>(k::SV_DIM)) throw NotImplementedError("Seer kernels need d_gate 128");
+        fpga::XrtPhases ph("seer");
         const bool repacked = keys_.pack(g, here());
+        ph.mark("pack");
         const int16_t* qi = q.field_data<int16_t>(2, here());
         std::vector<int32_t> ids(k::SV_TOP_K);
         const std::string& bit = tapa_df::bitstream();
@@ -100,14 +102,17 @@ protected:
                 run_.set_arg(3 + k::SV_CH, ids_.bo);
                 uploaded_ = true;
             }
+            ph.mark("setup");
             if (auto* p = p2p_query(q)) {
                 run_.set_arg(2, p->bo());  // the query the GPU wrote into FPGA HBM, in place
             } else {
                 q_.write(qi, k::SV_DIM * 2);
                 run_.set_arg(2, q_.bo);
             }
+            ph.mark("query");
             run_.start();
             run_.wait();
+            ph.mark("run");
             ids_.read(ids.data(), k::SV_TOP_K * 4);
         } else {
             std::vector<k::sv_line> qv(k::SV_LINES);
@@ -121,6 +126,7 @@ protected:
         const size_t kk = std::min(k_, m);
         out.resize({kk});
         std::copy(ids.begin(), ids.begin() + static_cast<long>(kk), out.data(here()));
+        ph.mark("ids+out");
     }
 
 private:
@@ -142,7 +148,9 @@ public:
 protected:
     void run_df_kernel(const GateKeys16& g, const SeerQuery& q, BlockIds& out) override {
         if (g.dim(1) != static_cast<size_t>(k::SV_DIM)) throw NotImplementedError("Seer kernels need d_gate 128");
+        fpga::XrtPhases ph("seer");
         const bool repacked = keys_.pack(g, here());
+        ph.mark("pack");
         const int16_t* qi = q.field_data<int16_t>(2, here());
         const int n = static_cast<int>(keys_.n()), kpc = static_cast<int>(keys_.kpc());
         std::vector<int32_t> ids(keys_.n() + 1, 0);  // [count, ids ascending]
@@ -161,14 +169,17 @@ protected:
                 run_.set_arg(4 + k::SV_CH, ids_.bo);
                 uploaded_ = true;
             }
+            ph.mark("setup");
             if (auto* p = p2p_query(q)) {
                 run_.set_arg(3, p->bo());
             } else {
                 q_.write(qi, k::SV_DIM * 2);
                 run_.set_arg(3, q_.bo);
             }
+            ph.mark("query");
             run_.start();
             run_.wait();
+            ph.mark("run");
             ids_.read(ids.data(), 4);
             const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
             if (cnt) ids_.read(ids.data() + 1, cnt * 4, 4);
@@ -182,6 +193,7 @@ protected:
         const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
         out.resize({cnt});
         std::copy(ids.begin() + 1, ids.begin() + 1 + static_cast<long>(cnt), out.data(here()));
+        ph.mark("ids+out");
     }
 
 private:
