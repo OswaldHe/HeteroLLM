@@ -1,0 +1,30 @@
+{
+ "pipeline": "dsa",
+ "system": "mi210_u55c",
+ "entries": [
+  {
+   "when": {
+    "seq_len": [
+     0,
+     null
+    ]
+   },
+   "plan": {
+    "stages": {
+     "prepare_mem": "dense",
+     "compute_rel": "dense",
+     "retrieval": "dense",
+     "apply_mem": "dense"
+    },
+    "data": {
+     "memory": "dense",
+     "input_query": "dense",
+     "output": "dense"
+    },
+    "comm": {}
+   },
+   "estimate_us": 232.1584920654297,
+   "source": "profiled"
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+ "name": "trn2_core_dense",
+ "kind": "dense",
+ "description": "AWS Trainium2 NeuronCore-v3: Tensor + Vector + Scalar engines",
+ "freq_mhz": 1400,
+ "peak_tops": {
+  "f32": 22.6,
+  "bf16": 83.4,
+  "f16": 83.4,
+  "f8": 162.4,
+  "i32": 11.3
+ },
+ "offchip_gbps": 362,
+ "offchip_gb": 12,
+ "sram_gbps": 6000,
+ "sram_mb": 24,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 2,
+  "other": 2
+ },
+ "launch_us": 2,
+ "power_w": {
+  "active": 60,
+  "idle": 15
+ },
+ "source": "assumed: Trn2 chip peaks (667 BF16 / 1299 FP8 TFLOPS, 2.9 TB/s HBM, 24 MiB SBUF per core) divided over 8 NeuronCores"
+}

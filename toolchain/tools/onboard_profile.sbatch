@@ -1,0 +1,102 @@
+#!/bin/bash
+# On-board validation and profiling on an MI210 + U55C node (queued until both are free):
+# hardware tests against the real bitstreams, then GPU vs FPGA profiles for the explorer.
+#   sbatch toolchain/tools/onboard_profile.sbatch        (from the repo root)
+#SBATCH -J hl-onboard
+#SBATCH -p xrtb
+#SBATCH --gpus=mi210:1,u55c:1
+#SBATCH -c 8
+#SBATCH --mem=96G
+#SBATCH -t 1-00:00:00
+#SBATCH -o toolchain/build/onboard/%x.%j.out
+set -o pipefail
+ROOT=$(pwd)
+source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1
+PY=$HOME/miniconda3/bin/python
+DSA_XCLBIN=$ROOT/kernels/dsa_indexer/indexer_kernel.xclbin
+BM25_MANUAL_XCLBIN=$ROOT/kernels/bm25/indexer_bm25.xclbin
+BM25_PRE_XCLBIN=$ROOT/kernels/bm25/bm25_pre_top.xclbin
+# Prebuilt bitstreams whose kernel signature matches the current sources (xclbinutil --info);
+# lserve_bound_top, seer_threshold_top, seer_*_hl, dsa_hl, hmt and engram come from tools/fpga_flow.sbatch.
+ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram.xclbin
+MOE_XCLBIN=$ROOT/kernels/moe/moe_v1.xclbin
+declare -A BITS=(
+  [HETEROLLM_LSERVE_LONG_BITSTREAM]=$ROOT/kernels/lserve/indexer_lserve_long_v2.xclbin
+  [HETEROLLM_LSERVE_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound_top.xclbin
+  [HETEROLLM_SEER_TOPK_BITSTREAM]=$ROOT/kernels/seerattention/indexer_seer_token_budget.xclbin
+  [HETEROLLM_SEER_THRESHOLD_BITSTREAM]=$ROOT/kernels/seerattention/seer_threshold_top.xclbin
+  [HETEROLLM_SEER_TOPK_HL_BITSTREAM]=$ROOT/kernels/seerattention/seer_topk_hl.xclbin
+  [HETEROLLM_SEER_THRESHOLD_HL_BITSTREAM]=$ROOT/kernels/seerattention/seer_threshold_hl.xclbin
+  [HETEROLLM_ENGRAM_BITSTREAM]=$ROOT/kernels/deepseek_engram/engram.xclbin
+  [HETEROLLM_HMT_BITSTREAM]=$ROOT/kernels/hmt/hmt.xclbin
+  [HETEROLLM_DSA_HL_BITSTREAM]=$ROOT/kernels/dsa_indexer/dsa_hl.xclbin
+  [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
+)
+OUT=$ROOT/toolchain/python/heterollm/profiles/measured
+set -x
+hostname; date
+/opt/public/util/xrt_device_info 2>/dev/null || xbutil examine 2>/dev/null | head -30
+rocm-smi --showproductname | grep -i series
+# Build from a snapshot of HEAD (edits while the job waits in the queue cannot break it).
+WT=$(mkdir -p /scratch/$USER 2>/dev/null && echo /scratch/$USER || echo /tmp)/hlonboard.$SLURM_JOB_ID
+git -C "$ROOT" worktree add --detach "$WT" HEAD
+cd "$WT/toolchain"
+make -j8 HIP=1 TAPA=1 build-hip-tapa/heterollm_tests PYTHON=$PY
+make -j8 HIP=1 TAPA=1 python PYTHON=$PY
+
+# Settled idle power of both devices (energy model of every GPU-FPGA plan).
+$PY tools/measure_idle.py --devices dense=hip,df=tapa,bitstream=$DSA_XCLBIN --out $OUT/idle.mi210_u55c.json \
+    || echo "FAILED: idle power"
+
+# 0. GPU <-> FPGA P2P: exact in both directions, measured bandwidth per size.
+HETEROLLM_P2P_XCLBIN=$DSA_XCLBIN HETEROLLM_P2P_PROFILE=$OUT/p2p.mi210_u55c.json \
+    timeout 20m ./build-hip-tapa/heterollm_tests -tc="hw: GPU<->FPGA P2P*" --duration=true || echo "FAILED or TIMED OUT: P2P"
+
+# 1. Native kernels on the board vs functional definitions.
+export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MANUAL_XCLBIN
+[ -f "$BM25_PRE_XCLBIN" ] && export HETEROLLM_BM25_BITSTREAM=$BM25_PRE_XCLBIN
+for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
+# One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
+for TC in "hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
+          "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*"; do
+  echo "=== $TC"
+  timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
+done
+
+# 2. End to end per application (paper Table III): the GPU-only plan and the GPU-FPGA plan on
+#    this node, P2P on, measured energy; one ProfileDB per application ($OUT/<name>.mi210_u55c.json).
+FUSED="map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense"
+e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
+  local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
+  echo "=== $name ($(date))"
+  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par" --devices dense=hip --plans dense --sweep "$sw" \
+      --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
+  [ -f "$xb" ] || { echo "SKIP $name FPGA: no $xb"; return; }
+  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=fpga" --devices dense=hip,df=tapa,bitstream=$xb \
+      --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" \
+      || echo "FAILED: $name FPGA"
+}
+K=$ROOT/kernels
+e2e dsa            dsa d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048 seq_len=8192,32768,131072,524288 \
+                   $K/dsa_indexer/dsa_hl.xclbin "" --env batch=1
+e2e dsa_manual16   dsa d_latent=512,d_index=128,index_heads=16,heads=16,top_k=2048 seq_len=8192,32768,131072 \
+                   $K/dsa_indexer/indexer_kernel.xclbin "" --env batch=1
+e2e lserve         lserve head_dim=128,page_size=16,top_k=64 seq_len=16384,65536,262144,1048576 $K/lserve/lserve_bound_top.xclbin
+e2e lserve_maxdot  lserve head_dim=128,top_k=64,variant=maxdot seq_len=16384,65536,131072 $K/lserve/indexer_lserve_long_v2.xclbin
+e2e seer_topk      seer_topk head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int seq_len=16384,65536,262144 \
+                   $K/seerattention/seer_topk_hl.xclbin
+e2e seer_threshold seer_threshold head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000 seq_len=16384,65536,262144 \
+                   $K/seerattention/seer_threshold_hl.xclbin
+e2e seer_topk_manual      seer_topk head_dim=128,d_gate=128,block_size=64,top_k=32,variant=int,fpga_kernel=manual seq_len=16384,65536,262144 \
+                   $K/seerattention/indexer_seer_token_budget.xclbin
+e2e seer_threshold_manual seer_threshold head_dim=128,d_gate=128,block_size=64,variant=int,int_threshold=2000,fpga_kernel=manual seq_len=16384,65536,262144 \
+                   $K/seerattention/seer_threshold_top.xclbin
+e2e bm25_rag       bm25_rag top_k=16 num_docs=100000,1000000,4000000 $BM25_PRE_XCLBIN
+e2e bm25_manual    bm25_rag top_k=16,variant=manual num_docs=100000,1000000,4000000 $BM25_MANUAL_XCLBIN
+e2e bm25_rerank    bm25_rerank top_k=32,rerank_keep=4 num_docs=100000,1000000 $BM25_PRE_XCLBIN
+e2e hmt            hmt d_model=4096,d_key=128,segment_len=512 num_memories=1024,8192,65536 $K/hmt/hmt.xclbin
+e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN
+e2e moe            moe resident=8,route_to_resident=1 tokens=1,16,128 $MOE_XCLBIN \
+                   "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df"
+date
+git -C "$ROOT" worktree remove --force "$WT"

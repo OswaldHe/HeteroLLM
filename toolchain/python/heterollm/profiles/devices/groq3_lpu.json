@@ -1,0 +1,37 @@
+{
+ "name": "groq3_lpu",
+ "kind": "df",
+ "description": "Groq 3 LPU (SRAM-centric dataflow accelerator)",
+ "freq_mhz": 1000,
+ "peak_tops": {
+  "f8": 1200.0,
+  "f16": 600.0,
+  "bf16": 600.0,
+  "f32": 150.0,
+  "i8": 1200.0,
+  "i16": 600.0,
+  "i32": 150.0
+ },
+ "offchip_gbps": 400,
+ "offchip_gb": 64,
+ "sram_gbps": 150000,
+ "sram_mb": 500,
+ "persistent_onchip": true,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 0.5,
+  "other": 1
+ },
+ "launch_us": 1,
+ "power_w": {
+  "active": 300,
+  "idle": 60
+ },
+ "source": "NVIDIA Groq 3 LPX blog (~500 MB SRAM, up to 150 TB/s per LPU); compute peaks, off-chip memory and power assumed"
+}

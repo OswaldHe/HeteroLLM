@@ -1,0 +1,45 @@
+{
+ "pipeline": "lserve",
+ "system": "emulated+u55c",
+ "params": {
+  "head_dim": 128,
+  "page_size": 16,
+  "top_k": 64,
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 16384
+   },
+   "seconds": 4.645600000327825e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 65536
+   },
+   "seconds": 5.319500000619888e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 262144
+   },
+   "seconds": 8.065599999821185e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 1048576
+   },
+   "seconds": 0.00018605400000119208
+  }
+ ],
+ "energy": []
+}

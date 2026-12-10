@@ -1,0 +1,35 @@
+{
+ "pipeline": "bm25_rag",
+ "system": "emulated+u55c",
+ "params": {
+  "top_k": 16,
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_docs": 25000
+   },
+   "seconds": 0.00014375699999189374
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_docs": 50000
+   },
+   "seconds": 0.00017894200000762942
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "num_docs": 100000
+   },
+   "seconds": 0.00023088499997568127
+  }
+ ],
+ "energy": []
+}

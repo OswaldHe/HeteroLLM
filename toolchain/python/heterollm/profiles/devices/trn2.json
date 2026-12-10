@@ -1,0 +1,35 @@
+{
+ "name": "trn2",
+ "kind": "dense",
+ "description": "AWS Trainium2 chip (8 NeuronCores, 96 GiB HBM)",
+ "freq_mhz": 1400,
+ "peak_tops": {
+  "f32": 181.0,
+  "bf16": 667.0,
+  "f16": 667.0,
+  "f8": 1299.0,
+  "i32": 90.0
+ },
+ "offchip_gbps": 2900,
+ "offchip_gb": 96,
+ "sram_gbps": 48000,
+ "sram_mb": 192,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 1,
+  "other": 1
+ },
+ "launch_us": 3,
+ "power_w": {
+  "active": 500,
+  "idle": 100
+ },
+ "source": "AWS Trn2 instance page (667 BF16 / 1299 FP8 dense TFLOPS, 96 GiB, 2.9 TB/s per chip); f32, int, SBUF bandwidth and power assumed"
+}

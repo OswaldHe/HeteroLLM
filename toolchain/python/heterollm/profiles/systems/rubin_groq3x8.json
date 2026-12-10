@@ -1,0 +1,10 @@
+{
+ "name": "rubin_groq3x8",
+ "description": "Rubin GPU + 8x Groq 3 LPU (modeled)",
+ "dense": "rubin",
+ "df": "groq3_lpu",
+ "count": {
+  "df": 8
+ },
+ "interconnect": "rubin_groq_lpx"
+}

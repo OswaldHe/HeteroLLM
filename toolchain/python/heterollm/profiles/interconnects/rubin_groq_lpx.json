@@ -1,0 +1,11 @@
+{
+ "name": "rubin_groq_lpx",
+ "description": "Rubin GPU <-> Groq 3 LPX",
+ "links": {
+  "dense->df": {
+   "gbps": 100.0,
+   "latency_us": 5.0
+  }
+ },
+ "source": "assumed: 800 Gb/s scale-out network"
+}

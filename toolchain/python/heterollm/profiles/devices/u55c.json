@@ -1,0 +1,39 @@
+{
+ "name": "u55c",
+ "kind": "df",
+ "description": "AMD Alveo U55C (16 nm, 16 GB HBM2, 9024 DSP48E2)",
+ "freq_mhz": 300,
+ "peak_tops": {
+  "f32": 1.8,
+  "f16": 2.71,
+  "bf16": 2.71,
+  "i16": 5.41,
+  "i8": 10.83,
+  "u8": 10.83,
+  "i32": 2.71,
+  "i64": 1.35
+ },
+ "offchip_gbps": 460,
+ "offchip_gb": 16,
+ "sram_gbps": 32000,
+ "sram_mb": 43,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 0.67,
+  "mul": 1,
+  "mac": 1,
+  "div": 3,
+  "exp": 3,
+  "log": 3,
+  "sqrt": 3,
+  "cmp": 0.1,
+  "other": 0.5
+ },
+ "launch_us": 15,
+ "first_launch_us": 2000000,
+ "power_w": {
+  "active": 75,
+  "idle": 20
+ },
+ "source": "U55C datasheet (HBM 460 GB/s, 2016 BRAM + 960 URAM = 43 MB, 9024 DSP); DSP/op from fpga_resource.json (f32 fmadd = 3 DSP, int8 = 0.5 DSP) at 300 MHz; int32/int64 LUT throughput, launch and power assumed"
+}

@@ -1,0 +1,39 @@
+{
+ "name": "v80",
+ "kind": "df",
+ "description": "AMD Alveo V80 (7 nm Versal HBM, 32 GB HBM2e)",
+ "freq_mhz": 350,
+ "peak_tops": {
+  "f32": 7.59,
+  "f16": 7.59,
+  "bf16": 7.59,
+  "i16": 7.59,
+  "i8": 15.19,
+  "u8": 15.19,
+  "i32": 3.8,
+  "i64": 1.9
+ },
+ "offchip_gbps": 820,
+ "offchip_gb": 32,
+ "sram_gbps": 40000,
+ "sram_mb": 92,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1.0,
+  "mul": 1,
+  "mac": 1,
+  "div": 3,
+  "exp": 3,
+  "log": 3,
+  "sqrt": 3,
+  "cmp": 0.1,
+  "other": 0.5
+ },
+ "launch_us": 15,
+ "first_launch_us": 2000000,
+ "power_w": {
+  "active": 120,
+  "idle": 30
+ },
+ "source": "AMD V80 product brief (HBM2e 820 GB/s, 10,848 DSP58, 92 MB on-chip); DSP58 = 1 fp32 MAC/cycle at 350 MHz assumed; power assumed"
+}

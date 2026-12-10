@@ -8,3 +8,16 @@
 */*/*.log
 .agents
 __pycache__
+toolchain/python/heterollm/_C*.so
+.pytest_cache
+toolchain/build/
+toolchain/build*/
+kernels/**/_x*
+kernels/**/work.*
+kernels/_x
+*.xo
+kernels/*.log
+*.link_summary
+kernels/.ipcache/
+*.ltx
+*.xclbin.info
