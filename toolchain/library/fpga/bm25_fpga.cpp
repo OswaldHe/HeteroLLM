@@ -122,7 +122,7 @@ private:
                 df_bo_ = xrt_->buffer(2, 65536 * 4);
                 fpga::XrtKernel::upload(df_bo_, df_.data(), 65536 * 4);
             }
-            run_ = xrt::run(xrt_->kernel());  // arguments fixed per index version
+            run_ = fpga::XrtRun(xrt_);  // arguments fixed per index version
             run_.set_arg(0, static_cast<int>(padded_));
             run_.set_arg(1, static_cast<int>(raw_[0].size() / 16));
             if (manual) run_.set_arg(2, df_bo_);
@@ -194,7 +194,7 @@ private:
     std::vector<xrt::bo> doc_bo_;
     xrt::bo inst_bo_, df_bo_;
     fpga::XrtKernel::Mapped bitmap_, topk_;
-    xrt::run run_;
+    fpga::XrtRun run_;
     uint64_t xrt_version_ = ~0ull;
 };
 

@@ -108,7 +108,7 @@ private:
         auto x = fpga::XrtKernel::get(bit, "hmt_recall_top");
         upload_resident(*x);
         try {
-            xrt::run run(x->kernel());
+            fpga::XrtRun run(x);
             run.set_arg(0, N);
             run.set_arg(1, q.bo());
             for (int c = 0; c < k::HMT_KCH; ++c) run.set_arg(2 + c, key_bo_[c]);
@@ -128,7 +128,7 @@ private:
         auto qb = x->buffer(1, qv.size() * sizeof(Line));
         fpga::XrtKernel::upload(qb, qv.data(), qv.size() * sizeof(Line));
         auto ob = x->buffer(2 + k::HMT_KCH + k::HMT_MCH, out.size() * sizeof(Line));
-        xrt::run run(x->kernel());
+        fpga::XrtRun run(x);
         run.set_arg(0, N);
         run.set_arg(1, qb);
         for (int c = 0; c < k::HMT_KCH; ++c) run.set_arg(2 + c, key_bo_[c]);

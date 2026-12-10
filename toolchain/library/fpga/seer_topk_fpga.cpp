@@ -67,7 +67,7 @@ protected:
                     keys_.back().write(raw_[c].data(), raw_[c].size() * 4);
                 }
                 ids_ = x_->mapped_buffer(10, k::TOP_K * 4);
-                run_ = xrt::run(x_->kernel());
+                run_ = fpga::XrtRun(x_);
                 run_.set_arg(0, lpc_);
                 run_.set_arg(1, 1);
                 for (int c = 0; c < layout::kChannels; ++c) run_.set_arg(2 + c, keys_[c].bo);
@@ -113,7 +113,7 @@ private:
     std::shared_ptr<fpga::XrtKernel> x_;
     std::vector<fpga::XrtKernel::Mapped> keys_;
     fpga::XrtKernel::Mapped ids_;
-    xrt::run run_;
+    fpga::XrtRun run_;
 };
 
 }  // namespace

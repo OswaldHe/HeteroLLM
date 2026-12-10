@@ -96,8 +96,12 @@ private:
         float wl[16] = {};
         std::copy(w, w + NUM_INDEX_HEAD, wl);
         fpga::XrtKernel::upload(st.w, wl, sizeof(wl));
-        auto run = xrt_->kernel()(static_cast<int>(L), st.ch[0], st.ch[1], st.ch[2], st.ch[3], st.ch[4], st.ch[5],
-                                  st.ch[6], st.ch[7], st.w, st.ids);
+        fpga::XrtRun run(xrt_);
+        run.set_arg(0, static_cast<int>(L));
+        for (int c = 0; c < kChannels; ++c) run.set_arg(1 + c, st.ch[c]);
+        run.set_arg(1 + kChannels, st.w);
+        run.set_arg(2 + kChannels, st.ids);
+        run.start();
         run.wait();
         fpga::XrtKernel::download(st.ids, ids, TOP_K * 4);
     }

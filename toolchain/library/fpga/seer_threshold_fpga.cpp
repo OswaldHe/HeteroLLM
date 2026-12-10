@@ -55,7 +55,7 @@ protected:
                 x_ = fpga::XrtKernel::get(bit, "indexer_top");
                 keys_.clear();
                 bits_.clear();
-                run_ = xrt::run(x_->kernel());
+                run_ = fpga::XrtRun(x_);
                 run_.set_arg(0, lpc_);
                 run_.set_arg(1, 1);
                 run_.set_arg(2, t_);
@@ -101,7 +101,7 @@ private:
     uint64_t version_ = ~0ull, xrt_version_ = ~0ull;
     std::shared_ptr<fpga::XrtKernel> x_;
     std::vector<fpga::XrtKernel::Mapped> keys_, bits_;
-    xrt::run run_;
+    fpga::XrtRun run_;
 };
 
 }  // namespace

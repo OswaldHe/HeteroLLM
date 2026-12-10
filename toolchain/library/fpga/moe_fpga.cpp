@@ -179,7 +179,7 @@ private:
         auto bd = kx->buffer(7, bias_dq.size() * sizeof(float));
         fpga::XrtKernel::upload(bd, bias_dq.data(), bias_dq.size() * sizeof(float));
         auto yb = kx->buffer(32, yv.size() * sizeof(FVec));
-        xrt::run run(kx->kernel());
+        fpga::XrtRun run(kx);
         run.set_arg(0, N);
         run.set_arg(1, base);
         run.set_arg(2, xs);

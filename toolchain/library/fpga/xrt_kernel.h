@@ -26,6 +26,9 @@
 #include <regex>
 #include <cstdlib>
 #include <memory>
+#include <vector>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -40,6 +43,7 @@
 #include <xrt/xrt_bo.h>
 #include <xrt/xrt_device.h>
 #include <xrt/xrt_kernel.h>
+#include <experimental/xrt_ip.h>
 
 namespace heterollm {
 namespace fpga {
@@ -305,11 +309,14 @@ xrt::device& loaded_device(const std::string& xclbin);
 class XrtKernel {
 public:
     /// Device (HETEROLLM_XRT_DEVICE, default 0) and kernel, programmed once per (xclbin, kernel).
+    /// The compute unit is driven through its control registers (xrt::ip: arguments, ap_start,
+    /// polled ap_done) unless HETEROLLM_XRT_DIRECT=0 or that fails; on the U55C with XRT 2.14
+    /// the scheduler's start-to-completion round trip costs ~55 us per call.
     static std::shared_ptr<XrtKernel> get(const std::string& xclbin, const std::string& kernel_name);
 
     /// Buffer in the HBM bank connected to kernel argument `arg`.
-    xrt::bo buffer(int arg, size_t bytes) { return xrt::bo(device_, bytes, kernel_.group_id(arg)); }
-    xrt::kernel& kernel() { return kernel_; }
+    xrt::bo buffer(int arg, size_t bytes) { return xrt::bo(device_, bytes, static_cast<unsigned>(groups_.at(arg))); }
+    bool direct() const { return ip_.has_value(); }
 
     /// Write `n` bytes at `offset` and push them to the device.
     static void upload(xrt::bo& bo, const void* src, size_t n, size_t offset = 0) {
@@ -340,10 +347,85 @@ public:
     Mapped mapped_buffer(int arg, size_t bytes);
 
 private:
+    friend class XrtRun;
     XrtKernel(const std::string& xclbin, const std::string& kernel_name);
     xrt::device device_;
     xrt::uuid uuid_;
-    xrt::kernel kernel_;
+    std::optional<xrt::kernel> kernel_;  // XRT-scheduled runs
+    std::optional<xrt::ip> ip_;          // direct control
+    std::vector<int> groups_;            // memory bank per argument
+    std::vector<uint32_t> offsets_;      // control-register offset per argument
+    std::mutex run_mu_;                  // one direct run at a time
+};
+
+/// One invocation of a kernel with its own arguments, like xrt::run: through XRT's
+/// scheduler, or (XrtKernel::direct) by writing the arguments to the compute unit's
+/// control registers, setting ap_start and polling ap_done.
+class XrtRun {
+public:
+    XrtRun() = default;
+    explicit XrtRun(std::shared_ptr<XrtKernel> k) : k_(std::move(k)) {
+        if (!k_->direct()) run_.emplace(*k_->kernel_);
+    }
+    void set_arg(int i, const xrt::bo& bo) {
+        if (run_) run_->set_arg(i, bo);
+        else reg_(i, bo.address(), 8);
+    }
+    template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
+    void set_arg(int i, T v) {
+        if (run_) run_->set_arg(i, v);
+        else reg_(i, static_cast<uint64_t>(static_cast<std::make_unsigned_t<T>>(v)), sizeof(T));
+    }
+    void set_arg(int i, float v) {
+        if (run_) {
+            run_->set_arg(i, v);
+            return;
+        }
+        uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        reg_(i, bits, 4);
+    }
+    void start() {
+        if (run_) {
+            run_->start();
+            return;
+        }
+        lock_ = std::unique_lock<std::mutex>(k_->run_mu_);
+        for (const Reg& r : regs_) {
+            k_->ip_->write_register(r.offset, static_cast<uint32_t>(r.value));
+            if (r.bytes > 4) k_->ip_->write_register(r.offset + 4, static_cast<uint32_t>(r.value >> 32));
+        }
+        k_->ip_->write_register(0, 0x1);  // ap_start
+    }
+    void wait() {
+        if (run_) {
+            finish_run(*run_);
+            return;
+        }
+        while (!(k_->ip_->read_register(0) & 0x2)) {  // ap_done (clear on read)
+        }
+        lock_ = {};
+    }
+
+private:
+    struct Reg {
+        uint32_t offset;
+        uint64_t value;
+        size_t bytes;
+    };
+    void reg_(int i, uint64_t v, size_t bytes) {
+        const uint32_t off = k_->offsets_.at(static_cast<size_t>(i));
+        for (Reg& r : regs_)
+            if (r.offset == off) {
+                r = {off, v, bytes};
+                return;
+            }
+        regs_.push_back({off, v, bytes});
+    }
+    std::shared_ptr<XrtKernel> k_;
+    std::optional<xrt::run> run_;
+    std::vector<Reg> regs_;
+    std::unique_lock<std::mutex> lock_;
 };
 
 }  // namespace fpga

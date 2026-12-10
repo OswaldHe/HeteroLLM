@@ -62,7 +62,7 @@ protected:
                 }
                 q_ = xrt_->mapped_buffer(2, LB_DIM * 2);
                 ids_ = xrt_->mapped_buffer(3 + LB_CHANNELS, LB_TOP_K * 4);
-                run_ = xrt::run(xrt_->kernel());
+                run_ = fpga::XrtRun(xrt_);
                 run_.set_arg(0, static_cast<int>(P));
                 run_.set_arg(1, static_cast<int>(pages_per_ch_));
                 run_.set_arg(2, q_.bo);
@@ -75,7 +75,7 @@ protected:
             ph.mark("query");
             run_.start();
             ph.mark("start");
-            fpga::finish_run(run_);
+            run_.wait();
             ph.mark("wait");
             ids_.read(ids.data(), LB_TOP_K * 4);
             ph.mark("ids");
@@ -121,7 +121,7 @@ private:
     std::shared_ptr<fpga::XrtKernel> xrt_;
     xrt::bo page_bo_[LB_CHANNELS];
     fpga::XrtKernel::Mapped q_, ids_;
-    xrt::run run_;
+    fpga::XrtRun run_;
     uint64_t xrt_version_ = ~0ull;
 };
 
@@ -198,8 +198,13 @@ protected:
                 for (int c = 0; c < kActive; ++c)  // only the lines rewritten for this query
                     for (int line : dirty_[c]) fpga::XrtKernel::upload(bo_[c], line_(c, line), 64, size_t(line) * 64);
             }
-            auto run = xrt_->kernel()(lpc_, long_logical(lpc_), 1, bo_[0], bo_[1], bo_[2], bo_[3], bo_[4], bo_[5], bo_[6],
-                                      bo_[7], ids_bo_);
+            fpga::XrtRun run(xrt_);
+            run.set_arg(0, lpc_);
+            run.set_arg(1, long_logical(lpc_));
+            run.set_arg(2, 1);
+            for (int c = 0; c < kLongChannels; ++c) run.set_arg(3 + c, bo_[c]);
+            run.set_arg(3 + kLongChannels, ids_bo_);
+            run.start();
             run.wait();
             fpga::XrtKernel::download(ids_bo_, ids.data(), lk::TOP_K * 4);
         } else {

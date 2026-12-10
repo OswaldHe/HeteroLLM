@@ -102,7 +102,7 @@ private:
         auto* i_p2p = fpga::as_p2p(out.field(0).replicas[static_cast<size_t>(Location::DF)].get());
         if (q.dim(0) == 1 && q_p2p && w_p2p && i_p2p) {
             try {
-                launch_(*x, L, L_pad, q_p2p->bo(), w_p2p->bo(), st.keys, i_p2p->bo());
+                launch_(x, L, L_pad, q_p2p->bo(), w_p2p->bo(), st.keys, i_p2p->bo());
                 return;
             } catch (const std::exception&) {
             }
@@ -115,15 +115,15 @@ private:
         fpga::XrtKernel::upload(*st.q, q.data(here()) + b * k::DSA_HEADS * k::DSA_DIM, qb);
         fpga::XrtKernel::upload(*st.w, q.field_data<float>(1, here()) + b * k::DSA_HEADS, wb);
         ph.mark("query");
-        launch_(*x, L, L_pad, *st.q, *st.w, st.keys, *st.ids);
+        launch_(x, L, L_pad, *st.q, *st.w, st.keys, *st.ids);
         ph.mark("run");
         fpga::XrtKernel::download(*st.ids, out.data(here()) + b * k::DSA_TOP_K, ib);
         ph.mark("ids");
     }
 
-    static void launch_(fpga::XrtKernel& x, size_t L, size_t L_pad, xrt::bo& qb, xrt::bo& wb, std::vector<xrt::bo>& keys,
+    static void launch_(const std::shared_ptr<fpga::XrtKernel>& x, size_t L, size_t L_pad, xrt::bo& qb, xrt::bo& wb, std::vector<xrt::bo>& keys,
                         xrt::bo& ids) {
-        xrt::run run(x.kernel());
+        fpga::XrtRun run(x);
         run.set_arg(0, static_cast<int>(L));
         run.set_arg(1, static_cast<int>(L_pad));
         run.set_arg(2, qb);

@@ -99,7 +99,7 @@ protected:
                 keys_.upload(*x_, 3);
                 q_ = x_->mapped_buffer(2, k::SV_DIM * 2);
                 ids_ = x_->mapped_buffer(3 + k::SV_CH, k::SV_TOP_K * 4);
-                run_ = xrt::run(x_->kernel());
+                run_ = fpga::XrtRun(x_);
                 run_.set_arg(0, n);
                 run_.set_arg(1, kpc);
                 for (int c = 0; c < k::SV_CH; ++c) run_.set_arg(3 + c, keys_.bo(c));
@@ -116,7 +116,7 @@ protected:
             ph.mark("query");
             run_.start();
             ph.mark("start");
-            fpga::finish_run(run_);
+            run_.wait();
             ph.mark("wait");
             ids_.read(ids.data(), k::SV_TOP_K * 4);
         } else {
@@ -140,7 +140,7 @@ private:
     bool uploaded_ = false;
     std::shared_ptr<fpga::XrtKernel> x_;
     fpga::XrtKernel::Mapped q_, ids_;
-    xrt::run run_;
+    fpga::XrtRun run_;
 };
 
 class FpgaSeerThresholdHL : public IntScoreThreshold {
@@ -166,7 +166,7 @@ protected:
                 keys_.upload(*x_, 4);
                 q_ = x_->mapped_buffer(3, k::SV_DIM * 2);
                 ids_ = x_->mapped_buffer(4 + k::SV_CH, ids.size() * 4);
-                run_ = xrt::run(x_->kernel());
+                run_ = fpga::XrtRun(x_);
                 run_.set_arg(0, n);
                 run_.set_arg(1, kpc);
                 run_.set_arg(2, static_cast<int64_t>(t_));
@@ -184,7 +184,7 @@ protected:
             ph.mark("query");
             run_.start();
             ph.mark("start");
-            fpga::finish_run(run_);
+            run_.wait();
             ph.mark("wait");
             ids_.read(ids.data(), 4);
             const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
@@ -208,7 +208,7 @@ private:
     bool uploaded_ = false;
     std::shared_ptr<fpga::XrtKernel> x_;
     fpga::XrtKernel::Mapped q_, ids_;
-    xrt::run run_;
+    fpga::XrtRun run_;
 };
 
 }  // namespace

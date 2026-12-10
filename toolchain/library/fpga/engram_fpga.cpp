@@ -153,7 +153,7 @@ private:
         if (run_tokens_ != tokens.size() || run_out_ != n_out || run_version_ != version_) {
             tok_ = x->mapped_buffer(a_tok, tokens.size() * sizeof(int));
             out_ = x->buffer(a_out, std::max<size_t>(out_bytes, 64));
-            run_ = xrt::run(x->kernel());
+            run_ = fpga::XrtRun(x);
             run_.set_arg(0, static_cast<int>(tokens.size()));
             run_.set_arg(1, n_out);
             run_.set_arg(2, static_cast<int>(hash_->pad_id()));
@@ -181,7 +181,7 @@ private:
     std::vector<xrt::bo> tables_, weight_bo_;
     xrt::bo out_;
     fpga::XrtKernel::Mapped tok_;
-    xrt::run run_;
+    fpga::XrtRun run_;
     size_t run_tokens_ = 0;
     int run_out_ = -1;
     uint64_t version_ = ~0ull, run_version_ = ~0ull, cosim_version_ = ~0ull;

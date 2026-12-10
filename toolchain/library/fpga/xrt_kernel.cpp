@@ -47,7 +47,32 @@ XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) 
     Loaded& l = loaded(xclbin);
     device_ = l.device;
     uuid_ = l.uuid;
-    kernel_ = xrt::kernel(device_, uuid_, kernel_name);
+    {
+        xrt::kernel k(device_, uuid_, kernel_name);
+        for (int i = 0; i < 256; ++i) {
+            try {
+                offsets_.push_back(static_cast<uint32_t>(k.offset(static_cast<unsigned>(i))));
+            } catch (...) {
+                break;
+            }
+            int g = -1;
+            try {
+                g = k.group_id(i);
+            } catch (...) {
+            }
+            groups_.push_back(g);
+        }
+    }  // the scheduler's context on the compute unit is released before direct control
+    const char* direct = std::getenv("HETEROLLM_XRT_DIRECT");
+    if (!(direct && std::string(direct) == "0"))
+        for (const std::string& n : {kernel_name + ":{" + kernel_name + "}", kernel_name + ":{" + kernel_name + "_1}", kernel_name}) {
+            try {
+                ip_.emplace(device_, uuid_, n);
+                break;
+            } catch (...) {
+            }
+        }
+    if (!ip_) kernel_.emplace(device_, uuid_, kernel_name);
 }
 
 std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::string& kernel_name) {
@@ -68,7 +93,7 @@ XrtKernel::Mapped XrtKernel::mapped_buffer(int arg, size_t bytes) {
     const char* mb = std::getenv("HETEROLLM_P2P_MAX_MB");
     if (!(on && std::string(on) == "0") && bytes <= static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) {
         try {
-            xrt::bo bo(device_, std::max<size_t>(bytes, 64), xrt::bo::flags::p2p, kernel_.group_id(arg));
+            xrt::bo bo(device_, std::max<size_t>(bytes, 64), xrt::bo::flags::p2p, static_cast<unsigned>(groups_.at(arg)));
             char* host = bo.map<char*>();
             return Mapped{bo, host};
         } catch (...) {  // P2P off in the shell, bank without p2p, or BAR space exhausted
