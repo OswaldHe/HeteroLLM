@@ -18,24 +18,35 @@ struct Loaded {
     xrt::device device;
     xrt::uuid uuid;
 };
+std::recursive_mutex& mu() {  // the loaded bitstream and its kernels (XrtKernel's constructor re-enters)
+    static std::recursive_mutex m;
+    return m;
+}
+std::string& current() {
+    static std::string c;
+    return c;
+}
+std::map<std::string, std::shared_ptr<XrtKernel>>& kernels() {  // of the loaded bitstream, kept alive
+    static std::map<std::string, std::shared_ptr<XrtKernel>> k;
+    return k;
+}
 /// The device with `xclbin` loaded. One bitstream at a time: XRT refuses to load another
 /// while handles to the current one are open ("Xclbin on card is in use"), so switching
-/// drops this cache's handle; kernels and buffers of the old bitstream must be released
-/// by then (XrtKernel::get drops its references to the old bitstream's kernels).
+/// first drops the cached kernels of the old one (wrappers must have released theirs),
+/// whoever asks for the new one (a kernel lookup or a DF buffer allocation).
 Loaded& loaded(const std::string& xclbin) {
-    static std::mutex mu;
-    static std::string current;
     static Loaded cache;
-    std::lock_guard<std::mutex> g(mu);
-    if (current != xclbin) {
+    std::lock_guard<std::recursive_mutex> g(mu());
+    if (current() != xclbin) {
+        kernels().clear();
         cache = Loaded{};
-        current.clear();
+        current().clear();
         const char* idx = std::getenv("HETEROLLM_XRT_DEVICE");
         Loaded l;
         l.device = xrt::device(idx ? static_cast<unsigned>(std::atoi(idx)) : 0u);
         l.uuid = l.device.load_xclbin(xclbin);
         cache = std::move(l);
-        current = xclbin;
+        current() = xclbin;
     }
     return cache;
 }
@@ -78,15 +89,9 @@ XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) 
 std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::string& kernel_name) {
     // Kernels of the loaded bitstream stay alive between calls (wrappers that look them up per
     // call would otherwise re-open the compute unit every time); switching bitstreams drops them.
-    static std::mutex mu;
-    static std::string current;
-    static std::map<std::string, std::shared_ptr<XrtKernel>> kernels;
-    std::lock_guard<std::mutex> g(mu);
-    if (current != xclbin) {
-        kernels.clear();
-        current = xclbin;
-    }
-    auto& k = kernels[kernel_name];
+    std::lock_guard<std::recursive_mutex> g(mu());
+    loaded(xclbin);
+    auto& k = kernels()[kernel_name];
     if (!k) k.reset(new XrtKernel(xclbin, kernel_name));
     return k;
 }
