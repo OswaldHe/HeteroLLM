@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <cstdlib>
 #include <memory>
@@ -110,10 +111,57 @@ inline double xosim_finish_ns(const std::string& dir) {
     return best;
 }
 
+/// Key of a co-simulated call: its scalar arguments and the contents of its input
+/// buffers (read-only and read-write mmaps; write-only ones are outputs).
+namespace cosim_key {
+struct Hash {
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    void word(uint64_t w) {
+        h = (h ^ w) * 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 31;
+    }
+    void bytes(const void* p, size_t n) {
+        const auto* c = static_cast<const unsigned char*>(p);
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, c + i, 8);
+            word(w);
+        }
+        uint64_t t = 0;
+        std::memcpy(&t, c + i, n - i);
+        word(t ^ (static_cast<uint64_t>(n) << 56));
+    }
+};
+struct any_rank {};
+struct exact_rank : any_rank {};
+template <typename T>
+void mix_(Hash&, const T&, any_rank) {}  // anything else (outputs, placeholders) is not part of the key
+template <typename T, typename = std::enable_if_t<std::is_arithmetic_v<T>>>
+void mix_(Hash& h, const T& v, exact_rank) { h.bytes(&v, sizeof(v)); }
+template <int W> void mix_(Hash& h, const ap_int<W>& v, exact_rank) { const auto t = v.to_string(16); h.bytes(t.data(), t.size()); }
+template <int W> void mix_(Hash& h, const ap_uint<W>& v, exact_rank) { const auto t = v.to_string(16); h.bytes(t.data(), t.size()); }
+template <typename T> void mix_(Hash& h, const tapa::read_only_mmap<T>& m, exact_rank) { h.bytes(m.get(), m.size() * sizeof(T)); }
+template <typename T> void mix_(Hash& h, const tapa::read_write_mmap<T>& m, exact_rank) { h.bytes(m.get(), m.size() * sizeof(T)); }
+template <typename M, uint64_t S> void mix_channels_(Hash& h, M c) {  // mmaps index only when non-const
+    for (uint64_t i = 0; i < S; ++i) h.bytes(c[static_cast<int>(i)].get(), c[static_cast<int>(i)].size() * sizeof(*c[0].get()));
+}
+template <typename T, uint64_t S> void mix_(Hash& h, const tapa::read_only_mmaps<T, S>& m, exact_rank) {
+    mix_channels_<tapa::read_only_mmaps<T, S>, S>(h, m);
+}
+template <typename T, uint64_t S> void mix_(Hash& h, const tapa::read_write_mmaps<T, S>& m, exact_rank) {
+    mix_channels_<tapa::read_write_mmaps<T, S>, S>(h, m);
+}
+template <typename T> void mix(Hash& h, const T& v) { mix_(h, v, exact_rank{}); }
+}  // namespace cosim_key
+
 /// tapa::invoke that, for an RTL co-simulation (".xo"), reports the simulated
 /// kernel time (from the xsim log) plus the launch overhead to SimClock in
 /// place of the simulation's wall time (see heterollm::SimClock). The xsim work
-/// directory is kept when HETEROLLM_KEEP_XOSIM is set.
+/// directory is kept when HETEROLLM_KEEP_XOSIM is set. A call whose key (bitstream,
+/// scalars, input buffer contents) was simulated before runs as software simulation
+/// and is charged the same simulated time (HETEROLLM_COSIM_NO_CACHE: always simulate),
+/// so profiles take warm medians over repeats for one RTL simulation per input.
 template <typename F, typename... Args>
 int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     if (!is_xo(bitstream)) {
@@ -132,6 +180,21 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     // Everything from here on (work-directory setup, simulation, log parsing,
     // cleanup) is cosim bookkeeping, replaced by the simulated kernel time.
     const auto t0 = std::chrono::steady_clock::now();
+    static std::map<std::pair<std::string, uint64_t>, double> simulated_us;  // kernel time per call key
+    const bool cache = !std::getenv("HETEROLLM_COSIM_NO_CACHE");
+    std::pair<std::string, uint64_t> key{bitstream, 0};
+    if (cache) {
+        cosim_key::Hash h;
+        (cosim_key::mix(h, args), ...);
+        key.second = h.h;
+        const auto it = simulated_us.find(key);
+        if (it != simulated_us.end()) {
+            const int64_t ns = tapa::invoke(std::forward<F>(f), std::string(), std::forward<Args>(args)...);
+            const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            SimClock::add(wall, it->second + cosim_launch_us());
+            return ns;
+        }
+    }
     static int run = 0;
     const auto dir = std::filesystem::temp_directory_path() /
                      ("hl_xosim_" + std::to_string(::getpid()) + "_" + std::to_string(run++));
@@ -148,6 +211,7 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
                      wall, sim_ns * 1e-3, cosim_clock_scale());
     if (sim_ns < 0)  // the simulator died (e.g. out of memory): no latency to report
         throw std::runtime_error("RTL co-simulation of " + bitstream + " did not finish (no $finish in the xsim logs)");
+    if (cache) simulated_us[key] = sim_ns * 1e-3 * cosim_clock_scale();
     SimClock::add(wall, sim_ns * 1e-3 * cosim_clock_scale() + cosim_launch_us());
     return ns;
 }

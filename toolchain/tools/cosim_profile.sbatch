@@ -4,7 +4,8 @@
 # time plus the launch overhead plus the wrapper's host work (heterollm::SimClock).
 # Sizes: the report's where xsim allows; the explorer interpolates along the size axis.
 # Simulated time is scaled from the testbench's 250 MHz to the clock the kernel's .xclbin closed at.
-# Float operators simulate as cycle-exact behavioral models (tools/sim_float_models.py) instead of
+# One RTL simulation per distinct kernel call (timed_invoke caches the simulated time), so the
+# stage time is a warm median over repeats. Float operators simulate as cycle-exact behavioral models (tools/sim_float_models.py) instead of
 # the Floating-Point IP's gate-level netlist; FLOAT_IP=1 keeps the IP.
 # Output: python/heterollm/profiles/measured/<workload>.u55c_cosim.json. Submit from the repo root:
 #   sbatch --export=ALL,WORKLOADS="dsa seer_topk" toolchain/tools/cosim_profile.sbatch
@@ -40,7 +41,7 @@ run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
     $PY tools/sim_float_models.py "$xo" "$WT/$1.sim.xo" && xo=$WT/$1.sim.xo
   fi
   $PY tools/profile_pipeline.py --pipeline "$2" --param "$4" --devices "dense=emulated,df=tapa,bitstream=$xo" \
-      --plans "$plan" --sweep "$5" --repeat 1 --warmup 0 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
+      --plans "$plan" --sweep "$5" --repeat 5 --warmup 1 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
 }
 for W in $WORKLOADS; do
   case $W in
