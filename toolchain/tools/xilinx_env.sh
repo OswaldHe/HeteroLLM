@@ -2,12 +2,13 @@
 #   XILINX_HLS_VERSION  HLS through TAPA, and xsim co-simulation of its RTL (default 2024.2:
 #                       the newest release with vitis_hls, which TAPA drives; 2025.1 and
 #                       later have no vitis_hls and TAPA rejects them)
-#   XILINX_VERSION      v++ link and Vivado implementation, RapidStream included (default:
-#                       XILINX_HLS_VERSION)
+#   XILINX_VERSION      v++ link and Vivado implementation, RapidStream included (default
+#                       2026.1, the newest release; it implements 2024.2 HLS output for the
+#                       U55C platform: the Seer threshold kernel closes at 300 MHz, 293 with 2023.2)
 # Each is the cluster module xilinx/vivado/<release>. `xilinx_tools hls` and `xilinx_tools impl`
 # switch between them; sourcing this file selects the HLS release. HLS_INCLUDE is its headers.
 XILINX_HLS_VERSION=${XILINX_HLS_VERSION:-2024.2}
-XILINX_VERSION=${XILINX_VERSION:-$XILINX_HLS_VERSION}
+XILINX_VERSION=${XILINX_VERSION:-2026.1}
 source /etc/profile.d/lmod.sh 2>/dev/null || true
 # A loaded gurobi module (GRB_LICENSE_FILE) makes Vivado's placer fail to open its license.
 module unload gurobi 2>/dev/null || true
