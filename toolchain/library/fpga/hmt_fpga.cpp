@@ -43,7 +43,7 @@ protected:
         if (keys.dim(1) != static_cast<size_t>(k::HMT_DK) || m.dim(1) != static_cast<size_t>(k::HMT_D_MODEL) ||
             m.dim(0) != N || q.numel() != static_cast<size_t>(k::HMT_DK))
             throw NotImplementedError("hmt FPGA kernel: needs d_key 128 and d_model 4096");
-        if (N > static_cast<size_t>(k::HMT_MAX_N)) throw NotImplementedError("hmt FPGA kernel: at most 2^20 memories");
+        if (N > static_cast<size_t>(k::HMT_MAX_N)) throw NotImplementedError("hmt FPGA kernel: at most 2^18 memories");
         if (keys.version() != key_version_) {
             pack(keys.data(here()), N, k::HMT_DK, k::HMT_KCH, key_ch_);
             key_version_ = keys.version();

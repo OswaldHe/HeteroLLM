@@ -24,7 +24,7 @@ constexpr int HMT_MCH = 16;
 constexpr int HMT_DC = HMT_D_MODEL / HMT_MCH;           // 256 columns per memory channel
 constexpr int HMT_ROW_LINES = HMT_DC / 16;               // 16 lines per row per channel
 constexpr int HMT_KEY_LINES = HMT_DK / 16 / HMT_KCH;     // 2 lines per key per channel
-constexpr int HMT_MAX_N = 1 << 20;                       // scores kept on chip (4 MB URAM)
+constexpr int HMT_MAX_N = 1 << 18;                       // scores kept on chip (1 MB URAM: one floorplan slot)
 constexpr int HMT_SUM_LANES = 8;                         // interleaved partial sums (fadd latency)
 
 using hmt_line_t = tapa::vec_t<float, 16>;
