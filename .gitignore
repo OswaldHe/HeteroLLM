@@ -21,3 +21,4 @@ kernels/*.log
 kernels/.ipcache/
 *.ltx
 *.xclbin.info
+kernels/rapidstream/work.*
