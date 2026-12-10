@@ -17,6 +17,7 @@ unset GRB_LICENSE_FILE GUROBI_HOME
 xilinx_tools() {  # hls | impl
   local v=$XILINX_HLS_VERSION
   [ "$1" = impl ] && v=$XILINX_VERSION
+  [ -d "$PWD" ] || cd "$HOME"  # Lmod fails in a removed working directory (e.g. a deleted worktree)
   module unload xilinx/vivado 2>/dev/null || true
   # Drop every Xilinx tool directory already on PATH (e.g. a release the login shell put
   # there outside the module system), so one release runs; XRT stays.

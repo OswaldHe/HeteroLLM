@@ -44,7 +44,6 @@ cd "$WT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
 git -C "$ROOT" worktree remove --force "$WT"
 fi
 date
-xilinx_tools impl
-cd "$ROOT/kernels" && make xclbin-u55c-$KERNEL
+cd "$ROOT/kernels" && xilinx_tools impl && make xclbin-u55c-$KERNEL
 date
 ls -la "$ROOT/kernels/${XO%.xo}."*
