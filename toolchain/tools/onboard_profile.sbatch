@@ -50,6 +50,8 @@ make -j8 HIP=1 TAPA=1 build-hip-tapa/heterollm_tests PYTHON=$PY
 make -j8 HIP=1 TAPA=1 python PYTHON=$PY
 
 # Settled idle power of both devices (energy model of every GPU-FPGA plan).
+# SKIP_TESTS=1: no idle/P2P/hardware-test steps; ONLY="dsa hmt": only those end-to-end profiles.
+if [ -z "$SKIP_TESTS" ]; then
 $PY tools/measure_idle.py --devices dense=hip,df=tapa,bitstream=$DSA_XCLBIN --out $OUT/idle.mi210_u55c.json \
     || echo "FAILED: idle power"
 
@@ -67,12 +69,14 @@ for TC in "hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C ind
   echo "=== $TC"
   timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
 done
+fi
 
 # 2. End to end per application (paper Table III): the GPU-only plan and the GPU-FPGA plan on
 #    this node, P2P on, measured energy; one ProfileDB per application ($OUT/<name>.mi210_u55c.json).
 FUSED="map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense"
 e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
   local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
+  if [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]]; then return; fi
   echo "=== $name ($(date))"
   $PY tools/profile_pipeline.py --pipeline $pipe --param "$par" --devices dense=hip --plans dense --sweep "$sw" \
       --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
