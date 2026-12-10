@@ -278,26 +278,41 @@ void dsa_hist(const int L, const int lines, const int shift, const ap_uint<32> p
     }
 }
 
-// Exact top-K: radix select of the K-th largest key (4 passes of 8-bit digits),
-// then a selection pass, 16 scores per cycle throughout.
+// Exact top-K: radix select of the K-th largest key (4 passes of 8-bit digits,
+// the first one built while the scores arrive), then a selection pass, 16 scores
+// per cycle throughout.
 void dsa_topk(const int L, const int L_pad, tapa::istream<float>& score_in, tapa::ostream<dsa_ids>& ids_out) {
     static ap_uint<32> keys[DSA_MAX_L / DSA_SLANES][DSA_SLANES];
 #pragma HLS array_partition variable=keys complete dim=2
 #pragma HLS bind_storage variable=keys type=ram_2p impl=uram
     const int lines = (L + DSA_SLANES - 1) / DSA_SLANES;
-    for (int i = 0; i < L_pad; ++i) {  // padding scores are read and dropped
-#pragma HLS pipeline II=1
-        const float sc = score_in.read();
-        if (i < lines * DSA_SLANES) keys[i / DSA_SLANES][i % DSA_SLANES] = i < L ? dsa_key(sc) : ap_uint<32>(0);
-    }
     ap_uint<21> hist[4][DSA_SLANES][256];
 #pragma HLS array_partition variable=hist complete dim=1
 #pragma HLS array_partition variable=hist complete dim=2
+    for (int b = 0; b < 256; ++b) {
+#pragma HLS pipeline II=1
+        for (int c = 0; c < 4; ++c)
+            for (int j = 0; j < DSA_SLANES; ++j) {
+#pragma HLS unroll
+                hist[c][j][b] = 0;
+            }
+    }
+    // Store the keys and build the first radix pass's histogram (top digit) as the
+    // scores arrive: one pass over the stored keys fewer after scoring. Copy (c, j)
+    // is updated once every 64 scores, beyond the block-RAM update latency.
+    for (int i = 0; i < L_pad; ++i) {  // padding scores are read and dropped
+#pragma HLS pipeline II=1
+#pragma HLS dependence variable=hist inter false
+        const float sc = score_in.read();
+        const ap_uint<32> k = dsa_key(sc);
+        if (i < lines * DSA_SLANES) keys[i / DSA_SLANES][i % DSA_SLANES] = i < L ? k : ap_uint<32>(0);
+        if (i < L) hist[(i / DSA_SLANES) % 4][i % DSA_SLANES][k(31, 24)]++;
+    }
     ap_uint<32> prefix = 0;
     int need = DSA_TOP_K < L ? DSA_TOP_K : L;
     for (int pass = 0; pass < 4; ++pass) {
         const int shift = 24 - 8 * pass;
-        dsa_hist(L, lines, shift, prefix, keys, hist);
+        if (pass > 0) dsa_hist(L, lines, shift, prefix, keys, hist);
         int above = 0;
         ap_uint<8> digit = 0;
         bool found = false;
