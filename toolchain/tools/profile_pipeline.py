@@ -87,12 +87,8 @@ def main():
                 if i < args.warmup or i - args.warmup < mem_repeat:
                     stats.append(m.read_memory())
                     # settle: DF wrappers pack the new memory version outside the timed forward
-                    # (an RTL co-simulated kernel runs as software simulation here: untimed)
-                    os.environ["HETEROLLM_COSIM_SETTLE"] = "1"
-                    try:
-                        m.forward()
-                    finally:
-                        del os.environ["HETEROLLM_COSIM_SETTLE"]
+                    # (an RTL co-simulated kernel is simulated once here; repeats reuse it)
+                    m.forward()
                 m.forward()
                 stats.append(m.last_stats)
                 if i < args.warmup:
