@@ -259,8 +259,12 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   link without a board; `tools/cosim_profile.sbatch` profiles each wrapper
   against its `.xo`. In RTL co-simulation the stage time is the simulated kernel
   time plus a launch overhead (`HETEROLLM_COSIM_LAUNCH_US`, default 15 us).
-  Kernels with floating-point datapaths (HMT, BM25) simulate slowly, so they
-  are profiled at small sizes and extrapolated along the size axis.
+  Float operators would simulate as the Floating-Point IP's gate-level
+  netlist (DSP48 primitives), which is orders of magnitude slower than the
+  rest of the design; `tools/sim_float_models.py` makes a simulation-only
+  copy of the .xo in which every float IP instance is a behavioral model with
+  the same ports, latency and rounding (cycle counts unchanged), and both
+  co-simulation scripts use it (`FLOAT_IP=1` keeps the IP).
   Kernels that a plain v++ link cannot route on the U55C (the placer crowds
   one SLR: DSA, Engram) go through `tools/rapidstream_flow.sbatch`, which
   floorplans the TAPA tasks over the device's 2 x 3 slots with RapidStream
