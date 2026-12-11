@@ -27,10 +27,15 @@ case "$KERNEL" in
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
+# OUT_SUFFIX: name the bitstream next to the current one (e.g. .rsfix), not over it.
+[ -n "$OUT_SUFFIX" ] && OUT=${OUT%.xclbin}$OUT_SUFFIX.xclbin
 # HLS=1: regenerate the .xo first, even if it is newer than its sources (e.g. another HLS release).
 [ -n "$HLS" ] && (cd "$ROOT/kernels" && make -B hls-u55c-$KERNEL)
 xilinx_tools impl
 R=$ROOT/kernels/rapidstream
+if [ -n "$RELINK" ]; then  # RELINK=<work dir of an earlier run>: patch its .xo and link it again
+  W=$RELINK
+else
 W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not collide
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
@@ -42,8 +47,19 @@ set -x
 date
 rapidstream-tapaopt -j 8 --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
   --device-config "$R/u55c_device.json" --floorplan-config "$FP" \
-  --pipeline-config "$R/pipeline_config.json" --run-impl --implementation-config "$R/impl_config.json" \
+  --pipeline-config "$R/pipeline_config.json" --implementation-config "$R/impl_config.json" \
   --connectivity-ini "$W/link.ini"
+fi
+date
+# RapidStream's global FSM leaves global_fsm_ap_done undriven: every task stays "done" after the
+# first run and later runs return at once without running (tools/rs_fix_global_fsm.py). Patch
+# each solution's .xo, then implement it (run_vitis.sh, which --run-impl would have run unpatched).
+for S in "$W"/build/dse/solution_*; do
+  [ -f "$S/updated.xo" ] || continue
+  python3 "$ROOT/toolchain/tools/rs_fix_global_fsm.py" "$S/updated.xo"
+  rm -rf "$S/vitis_run_hw"
+  (cd "$S" && bash run_vitis.sh) || echo "IMPLEMENTATION FAILED: $S"
+done
 date
 X=$(find "$W/build" -name "*.xclbin" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2)
 if [ -n "$X" ]; then
