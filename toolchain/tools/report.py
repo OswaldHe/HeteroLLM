@@ -92,6 +92,16 @@ def manual_estimate(graph, system, counts, files, scope, env):
     return best
 
 
+# FPGA kernels that do not work on the board: their DF points (co-simulated or measured) do not
+# count. Found with poisoned output buffers (HETEROLLM_XRT_POISON) and profile_pipeline --check.
+BROKEN_ON_BOARD = {
+    "dsa": "the int16 64-head indexer hangs on the board (6 channels: RTL deadlock; 4 channels: every build)",
+    "dsa_manual16": "the manual DSA kernel returns wrong ids (overlap 0)",
+    "lserve_maxdot": "the manual LServe-long kernel returns wrong ids",
+    "seer_topk_manual": "the manual Seer top-k kernel returns no ids at 65536 and 262144 tokens (--check)",
+}
+
+
 def load_profiles(files):
     db = ProfileDB()
     for f in files:
@@ -99,13 +109,21 @@ def load_profiles(files):
         if not os.path.exists(path):
             continue
         with open(path) as fh:
-            part = ProfileDB.from_file_data(json.load(fh))
+            raw = json.load(fh)
+        part = ProfileDB.from_file_data(raw)
         board = f.endswith(".mi210_u55c.json")
+        broken = f.split(".")[0] in BROKEN_ON_BOARD
+        # sweep points whose GPU-FPGA run did not match the functional definitions (--check)
+        failed = [c["env"] for c in raw.get("checks", []) if not c.get("ok", True)]
         for (stage, loc), pts in part.data.items():
+            if loc == "df" and broken:
+                continue
             if board and loc == "dense" and (stage, loc) in db.data:
                 continue  # the GPU baseline stays as recorded
             db.data.pop((stage, loc), None)  # a later source (board over co-simulation) replaces a stage's points
             for env, sec in pts:
+                if loc == "df" and any(all(env.get(k) == v for k, v in e.items()) for e in failed):
+                    continue
                 db.add(stage, loc, env, sec)
         db.power.extend(part.power)
     for sysname in ("mi210_u55c", "mi210"):  # settled idle power (tools/measure_idle.py), board run first

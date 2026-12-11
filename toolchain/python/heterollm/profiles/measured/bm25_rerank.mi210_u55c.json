@@ -13,7 +13,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.01225727
+   "seconds": 0.0031557499999999997
   },
   {
    "stage": "prepare_mem",
@@ -21,7 +21,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.01777055
+   "seconds": 0.017299604
   },
   {
    "stage": "apply_mem",
@@ -29,7 +29,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.0006150605
+   "seconds": 0.0006298865
   },
   {
    "stage": "apply_mem",
@@ -37,7 +37,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.000685596
+   "seconds": 0.000682756
   },
   {
    "stage": "compute_rel",
@@ -45,7 +45,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.000316613
+   "seconds": 0.000297233
   },
   {
    "stage": "compute_rel",
@@ -53,7 +53,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.0037908969999999997
+   "seconds": 0.003712742
   },
   {
    "stage": "retrieval",
@@ -61,7 +61,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 8.5734e-05
+   "seconds": 8.597949999999999e-05
   },
   {
    "stage": "retrieval",
@@ -69,7 +69,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.00035490699999999995
+   "seconds": 0.000355818
   },
   {
    "stage": "compute_rel+retrieval",
@@ -77,7 +77,7 @@
    "env": {
     "num_docs": 100000
    },
-   "seconds": 0.000201948
+   "seconds": 0.000181824
   },
   {
    "stage": "compute_rel+retrieval",
@@ -85,7 +85,7 @@
    "env": {
     "num_docs": 1000000
    },
-   "seconds": 0.001169758
+   "seconds": 0.001148538
   }
  ],
  "energy": [
@@ -99,18 +99,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0010785696432102918,
+   "forward_s": 0.0011037289830102704,
    "busy_s": {
-    "dense": 0.0010708175
+    "dense": 0.0010027085000000001
    },
    "power_w": {
-    "dense": 104.9423076923077
+    "dense": 103.63157894736842
    },
    "idle_w": {
-    "dense": 43.31818181818182
+    "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.11318758736535697
+    "dense": 0.1143811772393275
    }
   },
   {
@@ -123,18 +123,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.004545463261787187,
+   "forward_s": 0.004540994774994733,
    "busy_s": {
-    "dense": 0.004859524
+    "dense": 0.004768215
    },
    "power_w": {
-    "dense": 150.6326530612245
+    "dense": 148.5
    },
    "idle_w": {
-    "dense": 43.31818181818182
+    "dense": 44.0
    },
    "energy_j": {
-    "dense": 0.6846951905153311
+    "dense": 0.6743377240867179
    }
   },
   {
@@ -146,22 +146,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0008809592524708142,
+   "forward_s": 0.0008996929821718153,
    "busy_s": {
-    "dense": 0.0006150605,
-    "df": 0.000201948
+    "dense": 0.0006298865,
+    "df": 0.000181824
    },
    "power_w": {
-    "dense": 81.4873417721519,
-    "df": 28.524816695652174
+    "dense": 81.03378378378379,
+    "df": 28.77854336
    },
    "idle_w": {
-    "dense": 45.50761421319797,
-    "df": 29.163792
+    "dense": 45.813131313131315,
+    "df": 27.215632
    },
    "energy_j": {
-    "dense": 0.07178702769342868,
-    "df": 0.02512920119306874
+    "dense": 0.07290552658909853,
+    "df": 0.025891853498119295
    }
   },
   {
@@ -173,23 +173,51 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0019431035970565635,
+   "forward_s": 0.0019407408032963847,
    "busy_s": {
-    "dense": 0.000685596,
-    "df": 0.001169758
+    "dense": 0.000682756,
+    "df": 0.001148538
    },
    "power_w": {
-    "dense": 72.33571428571429,
-    "df": 33.40188173913044
+    "dense": 70.67441860465117,
+    "df": 33.691592666666665
    },
    "idle_w": {
-    "dense": 45.50761421319797,
-    "df": 29.163792
+    "dense": 45.813131313131315,
+    "df": 27.215632
    },
    "energy_j": {
-    "dense": 0.1405557866242273,
-    "df": 0.0649033165557623
+    "dense": 0.13716072793529566,
+    "df": 0.06538664861624124
    }
+  }
+ ],
+ "checks": [
+  {
+   "env": {
+    "num_docs": 100000
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel+retrieval": "df",
+    "prepare_mem": "dense"
+   },
+   "ids_overlap": 1.0,
+   "output_rel_err": 0.0,
+   "ok": true
+  },
+  {
+   "env": {
+    "num_docs": 1000000
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel+retrieval": "df",
+    "prepare_mem": "dense"
+   },
+   "ids_overlap": 1.0,
+   "output_rel_err": 0.0,
+   "ok": true
   }
  ]
 }
