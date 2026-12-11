@@ -66,8 +66,10 @@ export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MAN
 [ -f "$BM25_PRE_XCLBIN" ] && export HETEROLLM_BM25_BITSTREAM=$BM25_PRE_XCLBIN
 for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
 # One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
-for TC in "hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C int8*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
-          "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*"; do
+TCS=("hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C int8*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
+     "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*")
+[ -n "$TESTS" ] && IFS=';' read -ra TCS <<< "$TESTS"  # TESTS="pattern;pattern": only those groups
+for TC in "${TCS[@]}"; do
   echo "=== $TC"
   timeout 30m ./build-hip-tapa/heterollm_tests -tc="$TC" --duration=true || echo "FAILED or TIMED OUT: $TC"
 done
