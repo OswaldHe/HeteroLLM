@@ -62,7 +62,8 @@ for S in "$W"/build/dse/solution_*; do
   [ -n "$SOLUTION" ] && [ "$S" != "$W/build/dse/solution_$SOLUTION" ] && continue
   python3 "$ROOT/toolchain/tools/rs_fix_global_fsm.py" "$S/updated.xo"
   if [ ! -f "$S/run_vitis.sh" ]; then  # tapaopt writes it only with --run-impl: the same v++ link
-    TOP=$(unzip -l "$S/updated.xo" | grep -oE "tapa_xrtl_[A-Za-z0-9_]+_1_0/" | head -1 | sed -E 's/^tapa_xrtl_(.*)_1_0\/$/\1/')
+    # (awk reads to the end: with pipefail, closing the pipe early would end the script)
+    TOP=$(unzip -l "$S/updated.xo" | awk '!t && match($0, /tapa_xrtl_[A-Za-z0-9_]+_1_0\//) { t = substr($0, RSTART + 10, RLENGTH - 15) } END { print t }')
     cat > "$S/run_vitis.sh" <<RUNV
 TOP=$TOP
 PLATFORM=xilinx_u55c_gen3x16_xdma_3_202210_1
