@@ -109,11 +109,13 @@ def main():
     mem_repeat = args.repeat if args.memory_repeat is None else args.memory_repeat
     key, spec = args.sweep.split("=", 1)
     db = ProfileDB()
+    checks, e2e = [], []  # kept from earlier runs into the same file, replaced per (env, plan)
     if os.path.exists(args.out):
         with open(args.out) as f:
-            db = ProfileDB.from_file_data(json.load(f))
+            prev = json.load(f)
+        db = ProfileDB.from_file_data(prev)
+        checks, e2e = list(prev.get("checks", [])), list(prev.get("e2e", []))
     meter, idle = None, {}
-    checks = []
     if args.energy > 0:
         meter = hl.power_meter()
         if not meter.sources:
@@ -138,6 +140,7 @@ def main():
             m.set_plan(plan)
             samples = {}
             out = None
+            totals = []  # the pipeline's own forward time (stages + transfers, no Python or output readback)
             for i in range(args.warmup + args.repeat):
                 stats = []
                 if i < args.warmup or i - args.warmup < mem_repeat:
@@ -149,17 +152,24 @@ def main():
                 stats.append(m.last_stats)
                 if i < args.warmup:
                     continue  # warm-up (allocations, weight upload, device caches, bitstream load)
+                if "total_us" in m.last_stats:
+                    totals.append(m.last_stats["total_us"])
                 for st in stats:
                     for s, us in st["stage_us"].items():
                         samples.setdefault(s, []).append(us)
             med = {s: statistics.median(v) for s, v in samples.items()}
             db.add_run(m.env(), m.plan, {"stage_us": med}, native)
-            print(f"{system} {env} {plan['stages']}: " + ", ".join(f"{s}={us:.1f}us" for s, us in med.items()))
+            print(f"{system} {env} {plan['stages']}: " + ", ".join(f"{s}={us:.1f}us" for s, us in med.items()) +
+                  (f"; forward {statistics.median(totals):.1f}us" if totals else ""))
+            if totals:
+                e2e[:] = [r for r in e2e if (r["env"], r["stages"]) != (m.env(), dict(m.plan["stages"]))]
+                e2e.append({"env": m.env(), "stages": dict(m.plan["stages"]), "forward_us": statistics.median(totals)})
             if ref is not None:
                 c = _compare(ref, _snapshot(m, out))
                 ok = c.get("ids_overlap", 1.0) >= 0.99 and c["output_rel_err"] <= 1e-2
                 print(f"  check vs the functional definitions: " + ", ".join(f"{k}={v:.4g}" for k, v in c.items()) +
                       ("" if ok else "  CHECK FAILED"))
+                checks[:] = [r for r in checks if (r["env"], r["stages"]) != (m.env(), dict(m.plan["stages"]))]
                 checks.append({"env": m.env(), "stages": dict(m.plan["stages"]), **c, "ok": ok})
             if meter:
                 fwd = {s: us for s, us in m.last_stats["stage_us"].items()}
@@ -175,7 +185,8 @@ def main():
                                                     for l, w in avg.items()))
     with open(args.out, "w") as f:
         json.dump({"pipeline": args.pipeline, "system": system, "params": params,
-                   "measurements": db.to_json(), "energy": db.power, "checks": checks}, f, indent=1)
+                   "measurements": db.to_json(), "energy": db.power, "checks": checks,
+                   "e2e": e2e}, f, indent=1)
     print(f"wrote {args.out}")
 
 
