@@ -14,6 +14,7 @@
 #define HETEROLLM_DATA_H_
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -221,12 +222,14 @@ public:
             if (o != l) release(o);
         residency_ = loc_bit(l);
         home_ = l;
-        ++version_;
+        version_ = next_version_();
         note_change_();
     }
 
-    /// Incremented whenever the content may change (production, host writes);
-    /// kernels use it to cache device-specific layouts of persistent data.
+    /// Renewed whenever the content may change (production, host writes); kernels use it to
+    /// cache device-specific layouts of persistent data. Versions come from one process-wide
+    /// counter: two objects never share one, so a kernel that cached one object's version
+    /// never mistakes another object (new inputs of the same shape) for it.
     uint64_t version() const { return version_; }
 
     /// First leading row from which the content may differ from version `since`:
@@ -236,10 +239,13 @@ public:
     static constexpr size_t kUnchanged = static_cast<size_t>(-1);
     size_t changed_from(uint64_t since) const {
         if (since == version_) return kUnchanged;
-        if (since > version_ || version_ - since > changes_.size()) return 0;
+        // `since` must be one of this object's recent versions: anything else (another
+        // object's version, or one older than the records) may differ everywhere.
+        auto it = std::find_if(changes_.begin(), changes_.end(),
+                               [since](const std::pair<uint64_t, size_t>& c) { return c.first == since; });
+        if (it == changes_.end()) return 0;
         size_t m = kUnchanged;
-        for (auto it = changes_.end() - static_cast<long>(version_ - since); it != changes_.end(); ++it)
-            m = std::min(m, it->second);
+        for (++it; it != changes_.end(); ++it) m = std::min(m, it->second);
         return m;
     }
     /// The producer of the current version narrows its change record (default: everything).
@@ -257,7 +263,7 @@ public:
         if (i == 0 || !resident_on(dst)) bind(dst);
         resize_field_(i, shape);
         write_from_host_(f, dst, src);
-        ++version_;
+        version_ = next_version_();
         note_change_();
     }
 
@@ -340,16 +346,20 @@ private:
         residency_ |= loc_bit(dst);
     }
 
-    void note_change_() {  // the newest versions' change records, consecutive
+    void note_change_() {  // the newest versions' change records, in order
         changes_.emplace_back(version_, 0);
         if (changes_.size() > 16) changes_.erase(changes_.begin());
+    }
+    static uint64_t next_version_() {
+        static std::atomic<uint64_t> counter{0};
+        return ++counter;
     }
 
     std::vector<Field> fields_;
     Location home_ = Location::HOST;
     uint8_t residency_ = loc_bit(Location::HOST);
-    uint64_t version_ = 0;
-    std::vector<std::pair<uint64_t, size_t>> changes_;  // (version, first changed row)
+    uint64_t version_ = next_version_();
+    std::vector<std::pair<uint64_t, size_t>> changes_{{version_, 0}};  // (version, first changed row)
 };
 
 // ---------------------------------------------------------------------------

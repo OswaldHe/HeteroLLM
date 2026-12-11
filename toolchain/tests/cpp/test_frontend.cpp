@@ -157,6 +157,30 @@ TEST_CASE("move releases the source copy, copy keeps it") {
     CHECK_THROWS_AS(a.data(Location::DF), LocationError);
 }
 
+TEST_CASE("change records: a stage rerun on the same input versions marks its output unchanged; new inputs never") {
+    auto prep = std::make_shared<Prep>();
+    Mem a, b;
+    Idx idx;
+    a.assign({1, 2, 3, 4}, {2, 2});
+    b.assign({1, 2, 3, 4}, {2, 2});
+    CHECK(a.version() != b.version());  // versions are process-wide: no two objects share one
+    prep->execute(a, idx);
+    const uint64_t v1 = idx.version();
+    prep->execute(a, idx);  // the same input version, device and kernel
+    CHECK(idx.version() != v1);
+    CHECK(idx.changed_from(v1) == DataBase::kUnchanged);
+    // Fresh inputs (a profiler's next sweep point) whose own history matches a's step by step:
+    // the output may differ, and a kernel caching it by version must re-pack.
+    Mem c;
+    c.assign({5, 6, 7, 8}, {2, 2});
+    const uint64_t v2 = idx.version();
+    prep->execute(c, idx);
+    CHECK(idx.changed_from(v2) == 0);
+    Idx other;
+    other.assign({0, 0, 0, 0}, {2, 2});
+    CHECK(other.changed_from(idx.version()) == 0);  // another object's version
+}
+
 TEST_CASE("execute checks residency and dispatches by location") {
     auto rel = std::make_shared<Rel>(/*df native*/ true);
     Idx idx;
