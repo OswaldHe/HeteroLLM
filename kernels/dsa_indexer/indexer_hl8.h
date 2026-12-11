@@ -425,29 +425,72 @@ void d8_topk(const int L, const int L_pad, tapa::istream<d8_pair>& score_in, tap
         }
         const d8_count n_eq = d8_popcount(eq);
         remaining -= n_eq < rem ? int(n_eq) : int(rem);
-        d8_count rank[D8_SLANES];
-#pragma HLS array_partition variable=rank complete
+        const d8_count cnt = d8_popcount(take);
+        // Taken ids go to consecutive positions n_out, n_out + 1, ..., one static write per bank
+        // (bank = position mod D8_SLANES). Compaction: taken lane j moves down by the number of
+        // untaken lanes before it, one bit of that shift per stage, low bit first (two lanes never
+        // meet, order is kept); then a barrel rotation by n_out lines the compacted ids up with the
+        // banks. 10 stages of 2:1 muxes; matching every lane's rank against every bank (32 x 32
+        // comparators and 32-bit muxes) took 92K LUTs.
+        int cid[D8_SLANES];
+        bool cv[D8_SLANES];
+        d8_count skip[D8_SLANES];
+#pragma HLS array_partition variable=cid complete
+#pragma HLS array_partition variable=cv complete
+#pragma HLS array_partition variable=skip complete
         for (int j = 0; j < D8_SLANES; ++j) {
 #pragma HLS unroll
-            rank[j] = d8_popcount(take & ((d8_lanes(1) << j) - 1));
+            cid[j] = i * D8_SLANES + j;
+            cv[j] = take[j];
+            skip[j] = d8_count(j) - d8_popcount(take & ((d8_lanes(1) << j) - 1));
         }
-        const d8_count cnt = d8_popcount(take);
-        // Taken ids go to consecutive positions, distinct banks: bank b receives the taken lane
-        // of rank (b - n_out) mod D8_SLANES, one static write per bank.
+        for (int st = 0; st < 5; ++st) {
+#pragma HLS unroll
+            int nid[D8_SLANES];
+            bool nv[D8_SLANES];
+            d8_count nsk[D8_SLANES];
+#pragma HLS array_partition variable=nid complete
+#pragma HLS array_partition variable=nv complete
+#pragma HLS array_partition variable=nsk complete
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                const int src = j + (1 << st);
+                const bool in = src < D8_SLANES && cv[src] && skip[src][st];
+                nid[j] = in ? cid[src] : cid[j];
+                nsk[j] = in ? skip[src] : skip[j];
+                nv[j] = in || (cv[j] && !skip[j][st]);
+            }
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                cid[j] = nid[j];
+                cv[j] = nv[j];
+                skip[j] = nsk[j];
+            }
+        }
+        const ap_uint<5> rot = ap_uint<5>(n_out);  // compacted id k goes to bank (n_out + k) mod 32
+        for (int st = 0; st < 5; ++st) {
+#pragma HLS unroll
+            int nid[D8_SLANES];
+            bool nv[D8_SLANES];
+#pragma HLS array_partition variable=nid complete
+#pragma HLS array_partition variable=nv complete
+            for (int b = 0; b < D8_SLANES; ++b) {
+#pragma HLS unroll
+                const int from = (b - (1 << st)) & (D8_SLANES - 1);
+                nid[b] = rot[st] ? cid[from] : cid[b];
+                nv[b] = rot[st] ? cv[from] : cv[b];
+            }
+            for (int b = 0; b < D8_SLANES; ++b) {
+#pragma HLS unroll
+                cid[b] = nid[b];
+                cv[b] = nv[b];
+            }
+        }
         for (int b = 0; b < D8_SLANES; ++b) {
 #pragma HLS unroll
             const ap_uint<5> o = ap_uint<5>(b - n_out);
             const int pos = n_out + o;
-            bool hit = false;
-            int id = 0;
-            for (int j = 0; j < D8_SLANES; ++j) {
-#pragma HLS unroll
-                if (take[j] && rank[j] == o) {
-                    hit = true;
-                    id = i * D8_SLANES + j;
-                }
-            }
-            if (hit && pos < D8_TOP_K) ids_buf[b][pos / D8_SLANES] = id;
+            if (cv[b] && pos < D8_TOP_K) ids_buf[b][pos / D8_SLANES] = cid[b];
         }
         n_out += cnt;
     }
