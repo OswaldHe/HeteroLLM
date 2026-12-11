@@ -67,7 +67,11 @@ HETEROLLM_P2P_XCLBIN=$DSA_XCLBIN HETEROLLM_P2P_PROFILE=$OUT/p2p.mi210_u55c.json 
 # 1. Native kernels on the board vs functional definitions.
 export HETEROLLM_BITSTREAM=$DSA_XCLBIN HETEROLLM_BM25_MANUAL_BITSTREAM=$BM25_MANUAL_XCLBIN
 [ -f "$BM25_PRE_XCLBIN" ] && export HETEROLLM_BM25_BITSTREAM=$BM25_PRE_XCLBIN
-for V in "${!BITS[@]}"; do [ -f "${BITS[$V]}" ] && export $V="${BITS[$V]}"; done
+# A missing bitstream leaves its variable unset and its test runs the kernel in C simulation
+# instead (a pass there says nothing about the board): say so loudly.
+for V in "${!BITS[@]}"; do
+  if [ -f "${BITS[$V]}" ]; then export $V="${BITS[$V]}"; else echo "MISSING BITSTREAM ($V): ${BITS[$V]} -- its hw test runs in C simulation"; fi
+done
 # One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
 TCS=("hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C int8*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
      "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*")
