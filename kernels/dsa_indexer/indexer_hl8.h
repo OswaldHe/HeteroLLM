@@ -15,7 +15,7 @@
 // 16 heads with 256 DSPs: each DSP computes two heads' products, the query values of a head
 // pair packed D8_PACK bits apart against one int8 key element, and the two sums are separated
 // every 8 dims (|sum| < 2^17 below the packing offset). One key per 4 cycles per channel; the
-// 6 channels together 1.5 keys per cycle. Scores leave two per cycle into a 32-lane radix top-K
+// 4 channels together 1 key per cycle (6 did not route without RapidStream). Scores leave two per cycle into a 32-lane radix top-K
 // (4 passes of 8-bit digit histograms, the first built as the scores arrive, then a selection pass).
 #include <tapa.h>
 #include <ap_int.h>
@@ -24,7 +24,7 @@
 constexpr int D8_HEADS = 64;
 constexpr int D8_DIM = 128;
 constexpr int D8_TOP_K = 2048;
-constexpr int D8_KCH = 6;                            // key channels (HBM ports)
+constexpr int D8_KCH = 4;                            // key channels (HBM ports)
 constexpr int D8_LANES = 64;                         // int8 per 512-bit line
 constexpr int D8_KEY_LINES = D8_DIM / D8_LANES;      // 2 lines per key
 constexpr int D8_HG = 4;                             // head groups per channel
