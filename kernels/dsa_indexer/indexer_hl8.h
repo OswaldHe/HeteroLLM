@@ -163,49 +163,57 @@ void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_lin
     d8_dots dot;
     ap_int<8> upper[D8_DPC];  // a key line's upper half, for the step after it arrives
 #pragma HLS array_partition variable=upper complete
-    for (int i = 0; i < n_keys * D8_STEPS; ++i) {
+    // The multipliers take the key elements selected in the previous iteration, from registers:
+    // the even/odd step select fanned out to every DSP's B input and capped the clock at 105 MHz.
+    ap_int<8> kvr[D8_DPC];
+#pragma HLS array_partition variable=kvr complete
+    int stepr = 0;
+    for (int i = 0; i <= n_keys * D8_STEPS; ++i) {
 #pragma HLS pipeline II=1
-        const int step = i % D8_STEPS;
-        const int d0 = step * D8_DPC;
-        // This step's 32 key elements: the lower half of a new line, or the latched upper half
-        // (selecting between two halves of one line compiled into a 512-bit shifter per lane).
-        ap_int<8> kv[D8_DPC];
-#pragma HLS array_partition variable=kv complete
-        if (step % 2 == 0) {
-            const d8_line line = key_in.read();
-            for (int j = 0; j < D8_DPC; ++j) {
+        if (i > 0) {
+            const int d0 = stepr * D8_DPC;
+            for (int p = 0; p < D8_GH / 2; ++p) {
 #pragma HLS unroll
-                kv[j] = line[j];
-                upper[j] = line[D8_DPC + j];
-            }
-        } else {
-            for (int j = 0; j < D8_DPC; ++j) {
+                ap_int<24> even_sum = 0, odd_sum = 0;
+                for (int g = 0; g < D8_DPC / 8; ++g) {
 #pragma HLS unroll
-                kv[j] = upper[j];
-            }
-        }
-        for (int p = 0; p < D8_GH / 2; ++p) {
+                    // 8 packed products, accumulated as a chain of DSP multiply-adds (cascade, no
+                    // fabric adders): odd head's sum in bits [18:0], even head's above.
+                    ap_int<38> s = 0;
+                    for (int j = 0; j < 8; ++j) {
 #pragma HLS unroll
-            ap_int<24> even_sum = 0, odd_sum = 0;
-            for (int g = 0; g < D8_DPC / 8; ++g) {
-#pragma HLS unroll
-                // 8 packed products, accumulated as a chain of DSP multiply-adds (cascade, no
-                // fabric adders): odd head's sum in bits [18:0], even head's above.
-                ap_int<38> s = 0;
-                for (int j = 0; j < 8; ++j) {
-#pragma HLS unroll
-                    const int d = d0 + g * 8 + j;
-                    s = s + qp[p][d] * kv[g * 8 + j];
+                        const int d = d0 + g * 8 + j;
+                        s = s + qp[p][d] * kvr[g * 8 + j];
+                    }
+                    const ap_int<D8_PACK> odd = s(D8_PACK - 1, 0);  // sign-extended low field
+                    const ap_int<38> ev = (s - ap_int<38>(odd)) >> D8_PACK;
+                    even_sum += ap_int<24>(ev);
+                    odd_sum += ap_int<24>(odd);
                 }
-                const ap_int<D8_PACK> odd = s(D8_PACK - 1, 0);  // sign-extended low field
-                const ap_int<38> ev = (s - ap_int<38>(odd)) >> D8_PACK;
-                even_sum += ap_int<24>(ev);
-                odd_sum += ap_int<24>(odd);
+                dot[2 * p] = (stepr == 0 ? ap_int<24>(0) : dot[2 * p]) + even_sum;
+                dot[2 * p + 1] = (stepr == 0 ? ap_int<24>(0) : dot[2 * p + 1]) + odd_sum;
             }
-            dot[2 * p] = (step == 0 ? ap_int<24>(0) : dot[2 * p]) + even_sum;
-            dot[2 * p + 1] = (step == 0 ? ap_int<24>(0) : dot[2 * p + 1]) + odd_sum;
+            if (stepr == D8_STEPS - 1) dots_out.write(dot);
         }
-        if (step == D8_STEPS - 1) dots_out.write(dot);
+        if (i < n_keys * D8_STEPS) {
+            // This step's 32 key elements: the lower half of a new line, or the latched upper half
+            // (selecting between two halves of one line compiled into a 512-bit shifter per lane).
+            const int step = i % D8_STEPS;
+            if (step % 2 == 0) {
+                const d8_line line = key_in.read();
+                for (int j = 0; j < D8_DPC; ++j) {
+#pragma HLS unroll
+                    kvr[j] = line[j];
+                    upper[j] = line[D8_DPC + j];
+                }
+            } else {
+                for (int j = 0; j < D8_DPC; ++j) {
+#pragma HLS unroll
+                    kvr[j] = upper[j];
+                }
+            }
+            stepr = step;
+        }
     }
 }
 
