@@ -57,6 +57,23 @@ date
 for S in "$W"/build/dse/solution_*; do
   [ -f "$S/updated.xo" ] || continue
   python3 "$ROOT/toolchain/tools/rs_fix_global_fsm.py" "$S/updated.xo"
+  if [ ! -f "$S/run_vitis.sh" ]; then  # tapaopt writes it only with --run-impl: the same v++ link
+    TOP=$(unzip -l "$S/updated.xo" | grep -oE "tapa_xrtl_[A-Za-z0-9_]+_1_0/" | head -1 | sed -E 's/^tapa_xrtl_(.*)_1_0\/$/\1/')
+    cat > "$S/run_vitis.sh" <<RUNV
+TOP=$TOP
+PLATFORM=xilinx_u55c_gen3x16_xdma_3_202210_1
+OUTPUT_DIR="\$(pwd)/vitis_run_hw"
+v++ --link --kernel \${TOP} --platform \${PLATFORM} --target hw --report_level 2 \\
+  --temp_dir "\${OUTPUT_DIR}/\${TOP}_\${PLATFORM}.temp" --optimize 3 --connectivity.nk \${TOP}:1:\${TOP} --save-temps \\
+  "$S/updated.xo" --vivado.synth.jobs 8 --vivado.prop=run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1 \\
+  --vivado.prop=run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore \\
+  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore \\
+  --vivado.prop=run.impl_1.STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE=Explore \\
+  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$S/xdc/floorplan.xdc \\
+  --config "$W/link.ini" --remote_ip_cache /var/tmp/\$USER/remote_ip_cache \\
+  --output "\${OUTPUT_DIR}/\${TOP}_\${PLATFORM}.xclbin" --kernel_frequency 300
+RUNV
+  fi
   rm -rf "$S/vitis_run_hw"
   (cd "$S" && bash run_vitis.sh) || echo "IMPLEMENTATION FAILED: $S"
 done
