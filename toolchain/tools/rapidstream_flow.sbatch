@@ -54,8 +54,12 @@ date
 # RapidStream's global FSM leaves global_fsm_ap_done undriven: every task stays "done" after the
 # first run and later runs return at once without running (tools/rs_fix_global_fsm.py). Patch
 # each solution's .xo, then implement it (run_vitis.sh, which --run-impl would have run unpatched).
+# GEN_ONLY=1: generate and patch the floorplans, implement none (then one job per solution:
+# RELINK=<work dir> SOLUTION=<n>, which also names the bitstream .sol<n>).
+[ -n "$SOLUTION" ] && OUT=${OUT%.xclbin}.sol$SOLUTION.xclbin
 for S in "$W"/build/dse/solution_*; do
   [ -f "$S/updated.xo" ] || continue
+  [ -n "$SOLUTION" ] && [ "$S" != "$W/build/dse/solution_$SOLUTION" ] && continue
   python3 "$ROOT/toolchain/tools/rs_fix_global_fsm.py" "$S/updated.xo"
   if [ ! -f "$S/run_vitis.sh" ]; then  # tapaopt writes it only with --run-impl: the same v++ link
     TOP=$(unzip -l "$S/updated.xo" | grep -oE "tapa_xrtl_[A-Za-z0-9_]+_1_0/" | head -1 | sed -E 's/^tapa_xrtl_(.*)_1_0\/$/\1/')
@@ -74,11 +78,15 @@ v++ --link --kernel \${TOP} --platform \${PLATFORM} --target hw --report_level 2
   --output "\${OUTPUT_DIR}/\${TOP}_\${PLATFORM}.xclbin" --kernel_frequency 300
 RUNV
   fi
+  [ -n "$GEN_ONLY" ] && { echo "GENERATED: $S ($(python3 -c "import json; d=json.load(open('$S/floorplan.json')); print(len(set(d.values())), 'slots used')" 2>/dev/null))"; continue; }
   rm -rf "$S/vitis_run_hw"
   (cd "$S" && bash run_vitis.sh) || echo "IMPLEMENTATION FAILED: $S"
 done
+[ -n "$GEN_ONLY" ] && exit 0
+# The bitstream of the solution linked here (with SOLUTION) or the newest one.
+[ -n "$SOLUTION" ] && W_X="$W/build/dse/solution_$SOLUTION" || W_X="$W/build"
 date
-X=$(find "$W/build" -name "*.xclbin" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2)
+X=$(find "$W_X" -name "*.xclbin" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2)
 if [ -n "$X" ]; then
   [ -f "$ROOT/kernels/$OUT" ] && cp -p "$ROOT/kernels/$OUT" "$ROOT/kernels/${OUT%.xclbin}.prev.xclbin"  # the previous build
   cp "$X" "$ROOT/kernels/$OUT" && echo "XCLBIN: $X -> kernels/$OUT ($(xclbinutil --info --input "$X" 2>/dev/null | grep -A3 'Name: *DATA_CLK' | grep -oE '[0-9]+ MHz'))"

@@ -59,17 +59,25 @@ inline ap_uint<64> l8_key(float score, int id) {
     return (ap_uint<64>(ord) << 32) | ap_uint<64>(ap_uint<32>(~ap_uint<32>(id)));
 }
 
-inline void l8_insert(ap_uint<64> keys[L8_TOP_K], ap_uint<64> key) {
+// Sorted insertion into a channel's top-k. A slot holds a key of the current run iff its tag equals
+// `epoch` (flipped once per run): other slots count as empty, so nothing is cleared between runs.
+// (Clearing the 64 x 64-bit network at the start of the scan became a 4096-flop reset net driven
+// by the pipeline's first-iteration flag: 5.6 ns of routing, the critical path at 300 MHz.)
+inline void l8_insert(ap_uint<64> keys[L8_TOP_K], bool tag[L8_TOP_K], bool epoch, ap_uint<64> key) {
 #pragma HLS inline
     bool gt[L8_TOP_K];
 #pragma HLS array_partition variable=gt complete
     for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS unroll
-        gt[s] = key > keys[s];
+        gt[s] = tag[s] != epoch || key > keys[s];
     }
     for (int s = L8_TOP_K - 1; s >= 0; --s) {
 #pragma HLS unroll
-        if (gt[s]) keys[s] = (s == 0 || !gt[s - 1]) ? key : keys[s - 1];
+        if (gt[s]) {
+            const bool here = s == 0 || !gt[s - 1];
+            keys[s] = here ? key : keys[s - 1];
+            tag[s] = here ? epoch : tag[s - 1];
+        }
     }
 }
 
@@ -164,12 +172,14 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
             shift_c[p] = ap_uint<8>(rec[4][0]);
         }
     }
-    ap_uint<64> keys[L8_TOP_K];
+    // The channel's top-k persists between runs (see l8_insert): a new run flips the epoch.
+    L8_RESIDENT(keys, ap_uint<64>, L8_TOP_K)
+    L8_RESIDENT(tag, bool, L8_TOP_K)
+    L8_RESIDENT(epoch_of, bool, 1)
 #pragma HLS array_partition variable=keys complete
-    for (int s = 0; s < L8_TOP_K; ++s) {
-#pragma HLS unroll
-        keys[s] = 0;
-    }
+#pragma HLS array_partition variable=tag complete
+    const bool epoch = !epoch_of_c[0];
+    epoch_of_c[0] = epoch;
     const int real = n_pages > ch ? (n_pages - ch + L8_CH - 1) / L8_CH : 0;
     for (int p = 0; p < real; ++p) {
 #pragma HLS pipeline II=1
@@ -189,32 +199,33 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
             b(30, 23) = b(30, 23) + shift_c[p];
             sc = tapa::bit_cast<float>(b);
         }
-        l8_insert(keys, l8_key(sc, p * L8_CH + ch));
+        l8_insert(keys_c, tag_c, epoch, l8_key(sc, p * L8_CH + ch));
     }
     for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS pipeline II=1
-        cand_out.write(keys[s]);
+        cand_out.write(tag_c[s] == epoch ? keys_c[s] : ap_uint<64>(0));  // empty: key 0
     }
 }
 
 // Final top-k over the channels' lists (keys carry global page ids).
 void l8_topk(tapa::istreams<ap_uint<64>, L8_CH>& cand_in, tapa::ostream<int>& id_out) {
-    ap_uint<64> keys[L8_TOP_K];
+    static ap_uint<64> keys[L8_TOP_K];  // persists between runs; current slots carry the epoch
+    static bool tag[L8_TOP_K];
+    static bool epoch_of = false;
 #pragma HLS array_partition variable=keys complete
-    for (int s = 0; s < L8_TOP_K; ++s) {
-#pragma HLS unroll
-        keys[s] = 0;
-    }
+#pragma HLS array_partition variable=tag complete
+    const bool epoch = !epoch_of;
+    epoch_of = epoch;
     for (int c = 0; c < L8_CH; ++c) {
         for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS pipeline II=1
             const ap_uint<64> key = cand_in[c].read();
-            if (key != 0) l8_insert(keys, key);
+            if (key != 0) l8_insert(keys, tag, epoch, key);
         }
     }
     for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS pipeline II=1
-        id_out.write(keys[s] == 0 ? -1 : int(ap_uint<32>(~ap_uint<32>(keys[s](31, 0)))));
+        id_out.write(tag[s] != epoch || keys[s] == 0 ? -1 : int(ap_uint<32>(~ap_uint<32>(keys[s](31, 0)))));
     }
 }
 
