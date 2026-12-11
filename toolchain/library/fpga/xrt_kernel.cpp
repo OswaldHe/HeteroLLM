@@ -132,6 +132,7 @@ XrtKernel::Mapped XrtKernel::mapped_buffer(int arg, size_t bytes) {
         try {
             xrt::bo bo(device_, std::max<size_t>(bytes, 64), xrt::bo::flags::p2p, static_cast<unsigned>(groups_.at(arg)));
             char* host = bo.map<char*>();
+            poison(bo, bytes, host);
             return Mapped{bo, host};
         } catch (...) {  // P2P off in the shell, bank without p2p, or BAR space exhausted
         }

@@ -42,6 +42,9 @@ hostname; date
 # to other jobs: "Operation not permitted"); the runtime and xbutil use its index / BDF.
 DEV=$(/opt/public/util/xrt_device_info 2>/dev/null | awk '/^Device [0-9]+:/{d=$2; sub(":", "", d)} /name: xilinx_u55c/{print d; exit}')
 export HETEROLLM_XRT_DEVICE=${HETEROLLM_XRT_DEVICE:-${DEV:-0}}
+# Every FPGA buffer starts poisoned (0xff): a kernel that does not write its outputs fails the
+# checks instead of returning what an earlier run left in HBM (same inputs, same addresses).
+export HETEROLLM_XRT_POISON=1
 echo "XRT device $HETEROLLM_XRT_DEVICE"
 rocm-smi --showproductname | grep -i series
 # Build from a snapshot of HEAD (edits while the job waits in the queue cannot break it).

@@ -334,8 +334,29 @@ public:
     /// the scheduler's start-to-completion round trip costs ~55 us per call.
     static std::shared_ptr<XrtKernel> get(const std::string& xclbin, const std::string& kernel_name);
 
-    /// Buffer in the HBM bank connected to kernel argument `arg`.
-    xrt::bo buffer(int arg, size_t bytes) { return xrt::bo(device_, bytes, static_cast<unsigned>(groups_.at(arg))); }
+    /// Buffer in the HBM bank connected to kernel argument `arg`, poisoned (every byte 0xff: ids
+    /// -1, floats NaN) when at most 1 MB or HETEROLLM_XRT_POISON=1: HBM keeps its contents across
+    /// runs and processes, so a kernel that never writes an output would otherwise return what
+    /// an earlier run with the same inputs left at the same address.
+    xrt::bo buffer(int arg, size_t bytes) {
+        xrt::bo bo(device_, bytes, static_cast<unsigned>(groups_.at(arg)));
+        poison(bo, bytes, nullptr);
+        return bo;
+    }
+    static void poison(xrt::bo& bo, size_t bytes, char* host) {
+        static const bool all = [] {
+            const char* e = std::getenv("HETEROLLM_XRT_POISON");
+            return e && std::string(e) == "1";
+        }();
+        if (!bytes || (!all && bytes > (size_t(1) << 20))) return;
+        if (host) {
+            std::memset(host, 0xff, bytes);
+            bar_written(host + bytes - 1);
+        } else {
+            std::vector<uint8_t> p(bytes, 0xff);
+            upload(bo, p.data(), bytes);
+        }
+    }
     bool direct() const { return ip_.has_value(); }
 
     /// Write `n` bytes at `offset` and push them to the device.
