@@ -118,8 +118,9 @@ TEST_CASE("hw: the U55C SeerAttention kernels (variant=int) match their function
 
 TEST_CASE("hw: U55C SeerAttention HeteroLLM kernels (variant=int) match their functional definitions") {
     runtime::register_library();
-    // 256 gate keys, and 261 (padding in the last channels); threshold 0 keeps about half.
-    for (int64_t seq_len : {int64_t(16384), int64_t(16384 + 5 * 64)})
+    // 256 gate keys, 261 (padding in the last channels), and the profiled lengths (1024 and 4096
+    // gate keys); threshold 0 keeps about half.
+    for (int64_t seq_len : {int64_t(16384), int64_t(16384 + 5 * 64), int64_t(65536), int64_t(262144)})
         for (std::string name : {"seer_topk", "seer_threshold"}) {
             CAPTURE(name);
             CAPTURE(seq_len);
