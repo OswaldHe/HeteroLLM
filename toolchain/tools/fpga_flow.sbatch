@@ -46,6 +46,33 @@ cd "$WT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
 git -C "$ROOT" worktree remove --force "$WT"
 fi
 date
+if [ -n "$TIMING" ]; then
+  # TIMING=1: our own floorplan and reset pipelining instead of RapidStream (tools/xo_floorplan.py):
+  # the .xo's per-instance reset chains, soft pblocks from <kernel>_floorplan.json before
+  # placement, a ${FREQ:-300} MHz target, Explore placement/routing, aggressive physical
+  # optimization after placement and after routing.
+  cd "$ROOT/kernels" && xilinx_tools impl
+  BASE=${XO%.xo}; T=$ROOT/kernels/${BASE}_timing; mkdir -p "$T"
+  python3 "$ROOT/toolchain/tools/xo_floorplan.py" reset "$ROOT/kernels/$XO" "$T/kernel.xo" ${RST_STAGES:-3}
+  PROPS=""
+  if [ -f "$ROOT/kernels/${BASE}_floorplan.json" ]; then
+    python3 "$ROOT/toolchain/tools/xo_floorplan.py" tcl "$ROOT/kernels/${BASE}_floorplan.json" "$T/floorplan.tcl"
+    PROPS="--vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$T/floorplan.tcl"
+  fi
+  # connectivity only from the kernel's link config (its strategy line would override the directives)
+  awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^kernel_frequency/' "$ROOT/kernels/${BASE}_link.cfg" > "$T/link.cfg"
+  v++ --link --target hw --platform xilinx_u55c_gen3x16_xdma_3_202210_1 --config "$T/link.cfg" \
+    --temp_dir "$T/_x" --log_dir "$T/_x/logs" --report_dir "$T/_x/reports" --kernel_frequency ${FREQ:-300} $PROPS \
+    --vivado.prop run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore \
+    --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore \
+    --vivado.prop run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1 \
+    --vivado.prop run.impl_1.STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore \
+    --vivado.prop run.impl_1.STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE=Explore \
+    --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=1 \
+    --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore \
+    -o "$ROOT/kernels/${BASE}${XSUF:-.timing}.xclbin" "$T/kernel.xo"
+else
 cd "$ROOT/kernels" && xilinx_tools impl && make xclbin-u55c-$KERNEL XSUF=$XSUF
+fi
 date
 ls -la "$ROOT/kernels/${XO%.xo}."*
