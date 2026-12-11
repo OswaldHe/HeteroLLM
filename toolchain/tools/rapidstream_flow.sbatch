@@ -40,7 +40,7 @@ W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not colli
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
-FP=$R/floorplan_$KERNEL.json  # per-kernel cell pre-assignments, if any
+FP=${FLOORPLAN:-$R/floorplan_$KERNEL.json}  # per-kernel cell pre-assignments (FLOORPLAN=<file> overrides)
 [ -f "$FP" ] || FP=$R/floorplan_config.json
 cd "$W"
 set -x
