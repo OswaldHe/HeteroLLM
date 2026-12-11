@@ -54,8 +54,6 @@ bool XrtP2PBuffer::copy_to_peer(DeviceBuffer& dst, size_t n) {
 namespace tapa_df {
 
 std::shared_ptr<DeviceBuffer> make_p2p_buffer(const std::string& xclbin, size_t bytes) {
-    const char* on = std::getenv("HETEROLLM_P2P");
-    if (on && std::string(on) == "0") return nullptr;
     const char* mb = std::getenv("HETEROLLM_P2P_MAX_MB");
     if (bytes > static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) return nullptr;
     static std::mutex mu;
@@ -64,6 +62,7 @@ std::shared_ptr<DeviceBuffer> make_p2p_buffer(const std::string& xclbin, size_t 
     std::lock_guard<std::mutex> g(mu);
     try {
         xrt::device& dev = fpga::loaded_device(xclbin);
+        if (!fpga::p2p_usable(dev)) return nullptr;
         if (probed_for != xclbin) {  // first memory bank of the bitstream that takes p2p buffers
             probed_for = xclbin;
             group = -1;

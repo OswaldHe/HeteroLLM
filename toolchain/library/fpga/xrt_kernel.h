@@ -307,6 +307,12 @@ inline void finish_run(xrt::run& run) {
 /// The XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0) with `xclbin` loaded.
 xrt::device& loaded_device(const std::string& xclbin);
 
+/// Whether host-mapped p2p buffer objects are usable on `device`: the shell's P2P BAR covers
+/// the card's memory (sysfs p2p_enable). With P2P disabled XRT still allocates p2p buffers but
+/// maps them through a small window whose mappings alias each other (U55C: a 256 MB BAR, one
+/// buffer read back another's contents). HETEROLLM_P2P=0 turns them off, =force on.
+bool p2p_usable(xrt::device& device);
+
 /// Host access to FPGA HBM through a PCIe BAR mapping (p2p buffer objects) is write-combining:
 /// stores may wait in the CPU's combining buffers, and loads may be speculated. bar_written()
 /// after host stores makes them land in HBM before anything the host does next (a fence drains

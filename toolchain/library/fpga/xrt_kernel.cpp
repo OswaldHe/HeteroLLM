@@ -96,10 +96,39 @@ std::shared_ptr<XrtKernel> XrtKernel::get(const std::string& xclbin, const std::
     return k;
 }
 
-XrtKernel::Mapped XrtKernel::mapped_buffer(int arg, size_t bytes) {
+bool p2p_usable(xrt::device& device) {
     const char* on = std::getenv("HETEROLLM_P2P");
+    if (on && std::string(on) == "0") return false;
+    if (on && std::string(on) == "force") return true;
+    static std::mutex mu;
+    static std::map<std::string, bool> known;  // per PCI function
+    std::lock_guard<std::mutex> g(mu);
+    std::string bdf;
+    try {
+        bdf = device.get_info<xrt::info::device::bdf>();
+    } catch (...) {
+        return false;
+    }
+    auto it = known.find(bdf);
+    if (it != known.end()) return it->second;
+    bool enabled = false;
+    std::error_code ec;
+    const std::filesystem::path dir = "/sys/bus/pci/devices/" + bdf;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        if (e.path().filename().string().rfind("p2p", 0) != 0) continue;
+        std::ifstream f(e.path() / "p2p_enable");
+        int v = 0;
+        if (f >> v) enabled = enabled || v == 1;
+    }
+    if (!enabled)
+        std::fprintf(stderr, "heterollm: P2P is disabled on %s (sysfs p2p_enable): FPGA buffers move by DMA\n",
+                     bdf.c_str());
+    return known[bdf] = enabled;
+}
+
+XrtKernel::Mapped XrtKernel::mapped_buffer(int arg, size_t bytes) {
     const char* mb = std::getenv("HETEROLLM_P2P_MAX_MB");
-    if (!(on && std::string(on) == "0") && bytes <= static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) {
+    if (p2p_usable(device_) && bytes <= static_cast<size_t>((mb ? std::atof(mb) : 4.0) * (1u << 20))) {
         try {
             xrt::bo bo(device_, std::max<size_t>(bytes, 64), xrt::bo::flags::p2p, static_cast<unsigned>(groups_.at(arg)));
             char* host = bo.map<char*>();

@@ -276,7 +276,12 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   (`hipHostRegister` with IoMemory). GPU↔FPGA transfers are then single DMAs,
   and the DSA and HMT kernels use these buffers in place: their per-call ports
   reach every HBM bank. Larger memory-side data is host-staged and packed once
-  per version into resident kernel buffers. `HETEROLLM_P2P=0` disables P2P.
+  per version into resident kernel buffers. P2P buffers are used only when the
+  card's sysfs `p2p_enable` is set: with P2P disabled in the shell, XRT still
+  allocates p2p buffers but maps them through a small BAR window (256 MB on the
+  U55C) whose host mappings alias each other, so data then moves by DMA.
+  `HETEROLLM_P2P=0` disables P2P, `=force` skips the check. Host stores through
+  the mapping are fenced and read back before a kernel starts or a peer reads.
   `tests/hw/test_p2p_hw.cpp` checks both directions and measures bandwidth.
 - **Per-call data movement.** A stage declares the input fields it reads
   (`declare_input_fields<T>(mask)`); the runtime copies only those fields to
