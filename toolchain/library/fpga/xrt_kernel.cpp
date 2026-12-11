@@ -9,6 +9,9 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <chrono>
+#include <cstdio>
 
 namespace heterollm {
 namespace fpga {
@@ -43,7 +46,18 @@ Loaded& loaded(const std::string& xclbin) {
         current().clear();
         const char* idx = std::getenv("HETEROLLM_XRT_DEVICE");
         Loaded l;
-        l.device = xrt::device(idx ? static_cast<unsigned>(std::atoi(idx)) : 0u);
+        // A card can be resetting when a process starts (the U55C reset itself after every
+        // process that ran the int8 DSA bitstream): retry the open for up to two minutes.
+        for (int attempt = 0;; ++attempt) {
+            try {
+                l.device = xrt::device(idx ? static_cast<unsigned>(std::atoi(idx)) : 0u);
+                break;
+            } catch (const std::exception& e) {
+                if (attempt >= 60) throw;
+                if (attempt == 0) std::fprintf(stderr, "heterollm: %s; retrying\n", e.what());
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+            }
+        }
         l.uuid = l.device.load_xclbin(xclbin);
         cache = std::move(l);
         current() = xclbin;
