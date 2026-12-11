@@ -243,6 +243,8 @@ int64_t timed_invoke(F&& f, const std::string& bitstream, Args&&... args) {
     const auto dir = std::filesystem::temp_directory_path() /
                      ("hl_xosim_" + std::to_string(::getpid()) + "_" + std::to_string(run++));
     gflags::SetCommandLineOption("xosim_work_dir", dir.c_str());
+    // An .xo without HLS reports (e.g. RapidStream's output) names no part: HETEROLLM_XOSIM_PART.
+    if (const char* part = std::getenv("HETEROLLM_XOSIM_PART")) gflags::SetCommandLineOption("xosim_part_num", part);
     const int64_t ns = tapa::invoke(std::forward<F>(f), bitstream, std::forward<Args>(args)...);
     const double sim_ns = xosim_finish_ns(dir.string());
     if (!std::getenv("HETEROLLM_KEEP_XOSIM")) {
