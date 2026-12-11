@@ -5,6 +5,8 @@
 #include "xrt_p2p.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <algorithm>
 #include <mutex>
 
 #include "heterollm/runtime/devices.h"
@@ -24,7 +26,24 @@ XrtP2PBuffer::~XrtP2PBuffer() {
     if (peer_) hip::unregister_peer(map_);
 }
 
+void XrtP2PBuffer::read_to_host(void* dst, size_t n) {
+    bar_fence();  // after the host's own stores into the mapping, and the kernel's completion
+    std::memcpy(dst, map_, n);
+}
+
+void XrtP2PBuffer::write_from_host(const void* src, size_t n) {
+    std::memcpy(map_, src, n);
+    if (n) bar_written(static_cast<const char*>(map_) + n - 1);
+}
+
+void XrtP2PBuffer::host_wrote(size_t n) {
+    if (n) bar_written(static_cast<const char*>(map_) + n - 1);
+}
+
+void XrtP2PBuffer::host_will_read() { bar_fence(); }
+
 bool XrtP2PBuffer::copy_to_peer(DeviceBuffer& dst, size_t n) {
+    bar_written(static_cast<const char*>(map_) + std::max<size_t>(n, 1) - 1);  // host stores before the GPU reads
     if (!peer_ || dst.location() != Location::DENSE) return false;
     hip::copy_peer(dst.data(), peer_, n);  // FPGA HBM -> GPU, peer to peer
     return true;

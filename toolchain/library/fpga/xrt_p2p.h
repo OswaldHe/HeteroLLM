@@ -27,6 +27,11 @@ public:
     ~XrtP2PBuffer() override;
     void* data() override { return map_; }
     bool host_accessible() const override { return true; }
+    /// Through the BAR mapping, ordered (see bar_written in xrt_kernel.h).
+    void read_to_host(void* dst, size_t n) override;
+    void write_from_host(const void* src, size_t n) override;
+    void host_wrote(size_t n) override;
+    void host_will_read() override;
     void* peer_ptr() override { return peer_; }
     bool copy_to_peer(DeviceBuffer& dst, size_t n) override;
     xrt::bo& bo() { return bo_; }

@@ -43,6 +43,10 @@ public:
     /// Host <-> buffer copies (device buffers override; host buffers memcpy).
     virtual void read_to_host(void* dst, size_t n) { std::memcpy(dst, data(), n); }
     virtual void write_from_host(const void* src, size_t n) { std::memcpy(data(), src, n); }
+    /// Around direct host access to data() of a host-accessible device buffer (e.g. FPGA HBM
+    /// mapped through a write-combining PCIe BAR): after host stores, before host loads.
+    virtual void host_wrote(size_t /*n*/) {}
+    virtual void host_will_read() {}
     /// Direct device-to-device path (e.g. GPU<->FPGA P2P); false = not available.
     virtual bool copy_to_peer(DeviceBuffer& /*dst*/, size_t /*n*/) { return false; }
     /// Address of this buffer in the dense unit's (GPU's) address space when it
@@ -155,10 +159,16 @@ public:
         if (src.location() != Location::HOST && dst.location() != Location::HOST && src.location() != dst.location() &&
             src.copy_to_peer(dst, bytes))
             return;
-        if (src.host_accessible() && dst.host_accessible()) std::memcpy(dst.data(), src.data(), bytes);
-        else if (dst.host_accessible()) src.read_to_host(dst.data(), bytes);
-        else if (src.host_accessible()) dst.write_from_host(src.data(), bytes);
-        else if (!src.copy_to_peer(dst, bytes)) {
+        if (src.host_accessible() && dst.host_accessible()) {
+            if (dst.location() == Location::HOST) src.read_to_host(dst.data(), bytes);
+            else dst.write_from_host(src.data(), bytes);
+        } else if (dst.host_accessible()) {
+            src.read_to_host(dst.data(), bytes);
+            dst.host_wrote(bytes);
+        } else if (src.host_accessible()) {
+            src.host_will_read();
+            dst.write_from_host(src.data(), bytes);
+        } else if (!src.copy_to_peer(dst, bytes)) {
             HostBuffer staging(Location::HOST, bytes);
             src.read_to_host(staging.data(), bytes);
             dst.write_from_host(staging.data(), bytes);

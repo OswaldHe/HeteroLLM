@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -306,6 +307,19 @@ inline void finish_run(xrt::run& run) {
 /// The XRT device the wrappers use (HETEROLLM_XRT_DEVICE, default 0) with `xclbin` loaded.
 xrt::device& loaded_device(const std::string& xclbin);
 
+/// Host access to FPGA HBM through a PCIe BAR mapping (p2p buffer objects) is write-combining:
+/// stores may wait in the CPU's combining buffers, and loads may be speculated. bar_written()
+/// after host stores makes them land in HBM before anything the host does next (a fence drains
+/// the combining buffers; a load through the mapping, non-posted, completes only after the
+/// posted stores ahead of it); bar_fence() before host loads keeps them after earlier loads
+/// (e.g. the poll that saw ap_done).
+inline void bar_fence() { std::atomic_thread_fence(std::memory_order_seq_cst); }
+inline void bar_written(const void* last_byte) {
+    bar_fence();
+    const auto a = reinterpret_cast<uintptr_t>(last_byte) & ~uintptr_t(3);
+    (void)*reinterpret_cast<const volatile uint32_t*>(a);
+}
+
 class XrtKernel {
 public:
     /// Device (HETEROLLM_XRT_DEVICE, default 0) and kernel, programmed once per (xclbin, kernel).
@@ -336,12 +350,20 @@ public:
         xrt::bo bo;
         char* host = nullptr;
         void write(const void* src, size_t n, size_t offset = 0) {
-            if (host) std::memcpy(host + offset, src, n);
-            else upload(bo, src, n, offset);
+            if (host) {
+                std::memcpy(host + offset, src, n);
+                if (n) bar_written(host + offset + n - 1);
+            } else {
+                upload(bo, src, n, offset);
+            }
         }
         void read(void* dst, size_t n, size_t offset = 0) {
-            if (host) std::memcpy(dst, host + offset, n);
-            else download(bo, dst, n, offset);
+            if (host) {
+                bar_fence();
+                std::memcpy(dst, host + offset, n);
+            } else {
+                download(bo, dst, n, offset);
+            }
         }
     };
     Mapped mapped_buffer(int arg, size_t bytes);
@@ -375,8 +397,18 @@ public:
         if (!k_->direct()) run_.emplace(*k_->kernel_);
     }
     void set_arg(int i, const xrt::bo& bo) {
-        if (run_) run_->set_arg(i, bo);
-        else reg_(i, bo.address(), 8);
+        if (run_) {
+            run_->set_arg(i, bo);
+            return;
+        }
+        reg_(i, bo.address(), 8);
+        if (bo.get_flags() == xrt::bo::flags::p2p) {  // host-mapped HBM: flushed at start()
+            xrt::bo b = bo;
+            char* m = b.map<char*>();
+            bar_[i] = m + b.size() - 1;
+        } else {
+            bar_.erase(i);
+        }
     }
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     void set_arg(int i, T v) {
@@ -398,6 +430,10 @@ public:
             return;
         }
         lock_ = std::unique_lock<std::mutex>(k_->run_mu_);
+        // Host stores into host-mapped argument buffers (wrappers and transfers write them in
+        // place) land in HBM before the kernel starts reading.
+        if (bar_.empty()) bar_fence();
+        for (const auto& b : bar_) bar_written(b.second);
         for (const Reg& r : regs_) {  // registers keep their values: write only the changed words
             k_->write_(r.offset, static_cast<uint32_t>(r.value));
             if (r.bytes > 4) k_->write_(r.offset + 4, static_cast<uint32_t>(r.value >> 32));
@@ -411,6 +447,7 @@ public:
         }
         while (!(k_->ip_->read_register(0) & 0x2)) {  // ap_done (clear on read)
         }
+        bar_fence();  // host loads of the results stay after the poll that saw ap_done
         lock_ = {};
     }
 
@@ -432,6 +469,7 @@ private:
     std::shared_ptr<XrtKernel> k_;
     std::optional<xrt::run> run_;
     std::vector<Reg> regs_;
+    std::map<int, const char*> bar_;  // last mapped byte of each host-mapped buffer argument
     std::unique_lock<std::mutex> lock_;
 };
 
