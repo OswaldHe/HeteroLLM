@@ -130,12 +130,14 @@ hls-u55c-dsa-hl8: dsa_indexer/dsa_hl8.xo
 lserve/lserve_bound8.xo: lserve/lserve_bound8.h
 	$(TOOL) --work-dir lserve/work.lserve_bound8 compile --top lserve_bound8_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
 hls-u55c-lserve8: lserve/lserve_bound8.xo
+# XSUF: output name suffix (e.g. .plain: a plain v++ link next to a RapidStream build)
+XSUF ?=
 xclbin-u55c-lserve8: lserve/lserve_bound8.xo lserve/lserve_bound8_link.cfg
 	$(VPP) --link --target hw --platform $(PLATFORM) --config lserve/lserve_bound8_link.cfg --temp_dir lserve/_x.lserve_bound8 \
-		--log_dir lserve/_x.lserve_bound8/logs --report_dir lserve/_x.lserve_bound8/reports -o lserve/lserve_bound8.xclbin $<
+		--log_dir lserve/_x.lserve_bound8/logs --report_dir lserve/_x.lserve_bound8/reports -o lserve/lserve_bound8$(XSUF).xclbin $<
 xclbin-u55c-dsa-hl8: dsa_indexer/dsa_hl8.xo dsa_indexer/dsa_hl8_link.cfg
 	$(VPP) --link --target hw --platform $(PLATFORM) --config dsa_indexer/dsa_hl8_link.cfg --temp_dir dsa_indexer/_x.dsa_hl8 \
-		--log_dir dsa_indexer/_x.dsa_hl8/logs --report_dir dsa_indexer/_x.dsa_hl8/reports -o dsa_indexer/dsa_hl8.xclbin $<
+		--log_dir dsa_indexer/_x.dsa_hl8/logs --report_dir dsa_indexer/_x.dsa_hl8/reports -o dsa_indexer/dsa_hl8$(XSUF).xclbin $<
 
 # HeteroLLM SeerAttention topk indexer (seerattention/seer_hl.h): resident keys, 16 channels.
 seerattention/seer_topk_hl.xo: seerattention/seer_hl.h

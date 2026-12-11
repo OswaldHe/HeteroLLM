@@ -30,6 +30,8 @@ case "$KERNEL" in
   seer-threshold-hl) XO=seerattention/seer_threshold_hl.xo; ENV=HETEROLLM_SEER_THRESHOLD_HL_BITSTREAM; TC="hw: U55C SeerAttention HeteroLLM*" ;;
   hmt)      XO=hmt/hmt.xo;                    ENV=HETEROLLM_HMT_BITSTREAM;    TC="hw: the U55C HMT*" ;;
   engram)   XO=deepseek_engram/engram.xo;     ENV=HETEROLLM_ENGRAM_BITSTREAM; TC="hw: the U55C DeepSeek Engram*" ;;
+  dsa-hl8)  XO=dsa_indexer/dsa_hl8.xo;        ENV=HETEROLLM_DSA_HL8_BITSTREAM; TC="hw: the U55C int8 indexer*" ;;
+  lserve8)  XO=lserve/lserve_bound8.xo;       ENV=HETEROLLM_LSERVE8_BITSTREAM; TC="hw: the U55C LServe int8*" ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
 if [ -z "$LINK_ONLY" ]; then  # LINK_ONLY=1: the .xo is built and tested; only v++ link
@@ -44,6 +46,6 @@ cd "$WT/toolchain" && make -j8 TAPA=1 build-tapa/heterollm_tests
 git -C "$ROOT" worktree remove --force "$WT"
 fi
 date
-cd "$ROOT/kernels" && xilinx_tools impl && make xclbin-u55c-$KERNEL
+cd "$ROOT/kernels" && xilinx_tools impl && make xclbin-u55c-$KERNEL XSUF=$XSUF
 date
 ls -la "$ROOT/kernels/${XO%.xo}."*
