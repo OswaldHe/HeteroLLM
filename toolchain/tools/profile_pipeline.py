@@ -26,6 +26,48 @@ from heterollm.explorer import Graph, ProfileDB  # noqa: E402
 from heterollm.explorer.__main__ import _kv, _num, _values  # noqa: E402
 
 
+def _snapshot(m, out):
+    """The retrieved ids (when the pipeline has them) and the outputs of the last forward()."""
+    import numpy as np  # after heterollm._C: conda's libstdc++ is older than XRT's
+    snap = {"output": [np.array(o, copy=True) for o in (out if isinstance(out, tuple) else (out,))]}
+    try:
+        ids = m.slot("ret_index")
+        snap["ret_index"] = np.array(ids[0] if isinstance(ids, (list, tuple)) else ids, copy=True)
+    except Exception:
+        pass
+    return snap
+
+
+def _compare(ref, got):
+    """Set overlap of the retrieved ids (per row; negatives are padding) and the outputs' largest
+    error relative to the reference's largest magnitude."""
+    import numpy as np
+    res = {}
+    if "ret_index" in ref and "ret_index" in got:
+        a, b = ref["ret_index"], got["ret_index"]
+        rows_a = a.reshape(-1, a.shape[-1]) if a.ndim > 1 else a.reshape(1, -1)
+        rows_b = b.reshape(-1, b.shape[-1]) if b.ndim > 1 else b.reshape(1, -1)
+        if rows_a.shape[0] != rows_b.shape[0]:
+            res["ids_overlap"] = 0.0
+        else:
+            hit = tot = 0
+            for ra, rb in zip(rows_a, rows_b):
+                sa, sb = set(ra[ra >= 0].tolist()), set(rb[rb >= 0].tolist())
+                hit += len(sa & sb)
+                tot += max(len(sa), len(sb))
+            res["ids_overlap"] = hit / tot if tot else 1.0
+    err = 0.0
+    for x, y in zip(ref["output"], got["output"]):
+        if x.shape != y.shape:
+            err = float("inf")
+            break
+        if x.size:
+            scale = float(np.max(np.abs(x.astype(np.float64)))) or 1.0
+            err = max(err, float(np.max(np.abs(x.astype(np.float64) - y.astype(np.float64)))) / scale)
+    res["output_rel_err"] = err
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pipeline", required=True)
@@ -42,6 +84,9 @@ def main():
                     help="timed read_memory() runs (default: --repeat); 1 for slow host-side index builds")
     ap.add_argument("--energy", type=float, default=0.0,
                     help="seconds of back-to-back forward() per (env, plan) with power sampling (0: off)")
+    ap.add_argument("--check", action="store_true",
+                    help="run every sweep point once on the host (the functional definitions) and compare each "
+                         "plan's retrieved ids and outputs with it")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -68,6 +113,7 @@ def main():
         with open(args.out) as f:
             db = ProfileDB.from_file_data(json.load(f))
     meter, idle = None, {}
+    checks = []
     if args.energy > 0:
         meter = hl.power_meter()
         if not meter.sources:
@@ -79,9 +125,19 @@ def main():
     for v in _values(spec.replace(",", "|")) if ":" not in spec else _values(spec):
         env = {key: v, **{k: int(x) for k, x in _kv(args.env).items()}}
         m.example_inputs(seed=1, **env)
+        ref = None
+        if args.check:
+            unfused = next((p for p in plans if not any("+" in s for s in p["stages"])), None)
+            if unfused is None:
+                unfused = g.uniform_plan("dense")
+            m.set_plan({"stages": {s: "host" for s in unfused["stages"]},
+                        "data": {d: "host" for d in unfused.get("data", {})}})
+            m.read_memory()
+            ref = _snapshot(m, m.forward())
         for plan in plans:
             m.set_plan(plan)
             samples = {}
+            out = None
             for i in range(args.warmup + args.repeat):
                 stats = []
                 if i < args.warmup or i - args.warmup < mem_repeat:
@@ -89,7 +145,7 @@ def main():
                     # settle: DF wrappers pack the new memory version outside the timed forward
                     # (an RTL co-simulated kernel is simulated once here; repeats reuse it)
                     m.forward()
-                m.forward()
+                out = m.forward()
                 stats.append(m.last_stats)
                 if i < args.warmup:
                     continue  # warm-up (allocations, weight upload, device caches, bitstream load)
@@ -99,6 +155,12 @@ def main():
             med = {s: statistics.median(v) for s, v in samples.items()}
             db.add_run(m.env(), m.plan, {"stage_us": med}, native)
             print(f"{system} {env} {plan['stages']}: " + ", ".join(f"{s}={us:.1f}us" for s, us in med.items()))
+            if ref is not None:
+                c = _compare(ref, _snapshot(m, out))
+                ok = c.get("ids_overlap", 1.0) >= 0.99 and c["output_rel_err"] <= 1e-2
+                print(f"  check vs the functional definitions: " + ", ".join(f"{k}={v:.4g}" for k, v in c.items()) +
+                      ("" if ok else "  CHECK FAILED"))
+                checks.append({"env": m.env(), "stages": dict(m.plan["stages"]), **c, "ok": ok})
             if meter:
                 fwd = {s: us for s, us in m.last_stats["stage_us"].items()}
                 busy = {}
@@ -113,7 +175,7 @@ def main():
                                                     for l, w in avg.items()))
     with open(args.out, "w") as f:
         json.dump({"pipeline": args.pipeline, "system": system, "params": params,
-                   "measurements": db.to_json(), "energy": db.power}, f, indent=1)
+                   "measurements": db.to_json(), "energy": db.power, "checks": checks}, f, indent=1)
     print(f"wrote {args.out}")
 
 

@@ -77,6 +77,8 @@ fi
 
 # 2. End to end per application (paper Table III): the GPU-only plan and the GPU-FPGA plan on
 #    this node, P2P on, measured energy; one ProfileDB per application ($OUT/<name>.mi210_u55c.json).
+#    --check: every sweep point of the GPU-FPGA plan is compared with the functional definitions
+#    run on the host (retrieved ids, outputs); a mismatch prints CHECK FAILED.
 FUSED="map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense"
 e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
   local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
@@ -88,7 +90,7 @@ e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
   fi
   [ -f "$xb" ] || { echo "SKIP $name FPGA: no $xb"; return; }
   $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=fpga" --devices dense=hip,df=tapa,bitstream=$xb \
-      --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" \
+      --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --check --out $OUT/$name.mi210_u55c.json "${@:7}" \
       || echo "FAILED: $name FPGA"
 }
 K=$ROOT/kernels
