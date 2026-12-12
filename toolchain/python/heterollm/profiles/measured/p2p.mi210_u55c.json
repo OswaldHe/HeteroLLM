@@ -1,0 +1,32 @@
+[
+ {
+  "bytes": 4096,
+  "dense_to_df_us": 14.32352,
+  "df_to_dense_us": 12.89414,
+  "direct": false
+ },
+ {
+  "bytes": 65536,
+  "dense_to_df_us": 317.23226,
+  "df_to_dense_us": 14.100119999999999,
+  "direct": false
+ },
+ {
+  "bytes": 1048576,
+  "dense_to_df_us": 95.14768,
+  "df_to_dense_us": 102.86344,
+  "direct": false
+ },
+ {
+  "bytes": 16777216,
+  "dense_to_df_us": 6319.6852,
+  "df_to_dense_us": 22582.6996,
+  "direct": false
+ },
+ {
+  "bytes": 67108864,
+  "dense_to_df_us": 55841.6524,
+  "df_to_dense_us": 87399.0346,
+  "direct": false
+ }
+]
