@@ -144,19 +144,27 @@ void d8_key_fan(const int L_pad, tapa::istream<d8_line>& in, tapa::ostreams<d8_l
 void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_line>& key_in,
             tapa::ostream<d8_dots>& dots_out) {
 #pragma HLS expression_balance off
-    ap_int<27> qp[D8_GH / 2][D8_DIM];  // head pair p: (q[2p] << D8_PACK) + q[2p + 1], packed by the host
-#pragma HLS array_partition variable=qp complete dim=1
-#pragma HLS array_partition variable=qp cyclic factor=32 dim=2
-#pragma HLS bind_storage variable=qp type=ram_1p impl=lutram
-    // Line 8 p + k holds pair p's dims 16 k + l in lane l: bank (d % 32) is always written from
-    // lane d % 16 (only write enables are decoded).
+    // Head pair p's packed query ((q[2p] << D8_PACK) + q[2p + 1], packed by the host) rotates
+    // through a register ring per multiplier: entry 0 holds the operand of the current step, and
+    // the ring turns once per step. (As LUTRAM banks, which only CLEM slices hold, the operands
+    // packed beside the DSP columns and saturated their routing: congestion level 5-7.)
+    ap_int<27> qr[D8_GH / 2][D8_DPC][D8_STEPS];
+#pragma HLS array_partition variable=qr complete dim=0
+    // Line 8 p + 2 s + h holds pair p's dims 32 s + 16 h + l in lane l: it shifts into the rings
+    // of positions 16 h + l, so after pair p's 8 lines entry s of ring (p, pos) holds dim 32 s + pos.
     for (int i = 0; i < D8_QLINES; ++i) {
 #pragma HLS pipeline II=1
         const d8_qline l = q_in.read();
-        const int p = i / 8, k = i % 8;
-        for (int j = 0; j < 16; ++j) {
+        const int p = i / 8, h = i % 2;
+        for (int pp = 0; pp < D8_GH / 2; ++pp) {
 #pragma HLS unroll
-            qp[p][k * 16 + j] = ap_int<27>(l[j]);
+            for (int pos = 0; pos < D8_DPC; ++pos) {
+#pragma HLS unroll
+                if (pp == p && pos / 16 == h) {
+                    for (int e = 0; e + 1 < D8_STEPS; ++e) qr[pp][pos][e] = qr[pp][pos][e + 1];
+                    qr[pp][pos][D8_STEPS - 1] = ap_int<27>(l[pos % 16]);
+                }
+            }
         }
     }
     const int n_keys = L_pad / D8_KCH;
@@ -171,7 +179,6 @@ void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_lin
     for (int i = 0; i <= n_keys * D8_STEPS; ++i) {
 #pragma HLS pipeline II=1
         if (i > 0) {
-            const int d0 = stepr * D8_DPC;
             for (int p = 0; p < D8_GH / 2; ++p) {
 #pragma HLS unroll
                 ap_int<24> even_sum = 0, odd_sum = 0;
@@ -182,8 +189,7 @@ void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_lin
                     ap_int<38> s = 0;
                     for (int j = 0; j < 8; ++j) {
 #pragma HLS unroll
-                        const int d = d0 + g * 8 + j;
-                        s = s + qp[p][d] * kvr[g * 8 + j];
+                        s = s + qr[p][g * 8 + j][0] * kvr[g * 8 + j];
                     }
                     const ap_int<D8_PACK> odd = s(D8_PACK - 1, 0);  // sign-extended low field
                     const ap_int<38> ev = (s - ap_int<38>(odd)) >> D8_PACK;
@@ -194,6 +200,15 @@ void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_lin
                 dot[2 * p + 1] = (stepr == 0 ? ap_int<24>(0) : dot[2 * p + 1]) + odd_sum;
             }
             if (stepr == D8_STEPS - 1) dots_out.write(dot);
+            for (int p = 0; p < D8_GH / 2; ++p) {  // the next step's operands
+#pragma HLS unroll
+                for (int pos = 0; pos < D8_DPC; ++pos) {
+#pragma HLS unroll
+                    const ap_int<27> t = qr[p][pos][0];
+                    for (int e = 0; e + 1 < D8_STEPS; ++e) qr[p][pos][e] = qr[p][pos][e + 1];
+                    qr[p][pos][D8_STEPS - 1] = t;
+                }
+            }
         }
         if (i < n_keys * D8_STEPS) {
             // This step's 32 key elements: the lower half of a new line, or the latched upper half
