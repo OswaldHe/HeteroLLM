@@ -132,6 +132,11 @@ dsa_indexer/dsa_hl8_2ch.xo: dsa_indexer/indexer_hl8.h
 	$(TOOL) --work-dir dsa_indexer/work.dsa_hl8_2ch compile --top dsa8_indexer_top --platform $(PLATFORM) --clock-period 3.33 \
 		--cflags -DD8_KCH_N=2 -f $< -o $@
 hls-u55c-dsa-hl8-2ch: dsa_indexer/dsa_hl8_2ch.xo
+# Query operands in per-multiplier register rings instead of LUTRAM banks (kernel-internal).
+dsa_indexer/dsa_hl8_ring.xo: dsa_indexer/indexer_hl8.h
+	$(TOOL) --work-dir dsa_indexer/work.dsa_hl8_ring compile --top dsa8_indexer_top --platform $(PLATFORM) --clock-period 3.33 \
+		--cflags -DD8_QRING -f $< -o $@
+hls-u55c-dsa-hl8-ring: dsa_indexer/dsa_hl8_ring.xo
 lserve/lserve_bound8.xo: lserve/lserve_bound8.h
 	$(TOOL) --work-dir lserve/work.lserve_bound8 compile --top lserve_bound8_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
 hls-u55c-lserve8: lserve/lserve_bound8.xo
