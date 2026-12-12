@@ -4,11 +4,13 @@
 //   p (producer side): TAPA's 2-deep fifo, the send stage, the last credit stage
 //   m (middle):        one register stage each way (pinned to the middle SLR for SLR0 <-> SLR2)
 //   c (consumer side): the first credit stage and a 16-deep first-word-fall-through fifo
+// Each part keeps its hierarchy: broadcast streams carry identical data, and the optimizer
+// otherwise merges their relays across instances (their pblock pins then find no cell).
 // Credit: c reports "almost full" (>= 9 of 16 entries); with 3 forward and 3 backward register
 // stages at most 6 more words are in flight when the producer sees it, so c never overflows.
 `default_nettype none
 
-module hl_relay_p #(parameter DATA_WIDTH = 32) (
+(* keep_hierarchy = "yes" *) module hl_relay_p #(parameter DATA_WIDTH = 32) (
   input  wire clk, input wire reset,
   output wire if_full_n, input wire if_write_ce, input wire if_write, input wire [DATA_WIDTH-1:0] if_din,
   output reg  [DATA_WIDTH-1:0] fwd_d, output reg fwd_v,
@@ -29,7 +31,7 @@ module hl_relay_p #(parameter DATA_WIDTH = 32) (
   end
 endmodule
 
-module hl_relay_m #(parameter DATA_WIDTH = 32) (
+(* keep_hierarchy = "yes" *) module hl_relay_m #(parameter DATA_WIDTH = 32) (
   input  wire clk, input wire reset,
   input  wire [DATA_WIDTH-1:0] in_d, input wire in_v, output reg [DATA_WIDTH-1:0] out_d, output reg out_v,
   input  wire in_af, output reg out_af
@@ -41,7 +43,7 @@ module hl_relay_m #(parameter DATA_WIDTH = 32) (
   end
 endmodule
 
-module hl_relay_c #(parameter DATA_WIDTH = 32) (
+(* keep_hierarchy = "yes" *) module hl_relay_c #(parameter DATA_WIDTH = 32) (
   input  wire clk, input wire reset,
   input  wire [DATA_WIDTH-1:0] fwd_d, input wire fwd_v, output reg bwd_af,
   output wire if_empty_n, input wire if_read_ce, input wire if_read, output wire [DATA_WIDTH-1:0] if_dout
