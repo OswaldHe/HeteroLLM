@@ -54,6 +54,7 @@ if [ -n "$TIMING" ]; then
   cd "$ROOT/kernels" && xilinx_tools impl
   BASE=${XO%.xo}; T=$ROOT/kernels/${BASE}_timing${XSUF:-.timing}; mkdir -p "$T"  # per output: builds do not share a work directory
   PROPS=""; SPEC=$ROOT/kernels/${BASE}_floorplan.json
+  [ -n "$NO_FLOORPLAN" ] && SPEC=/nonexistent  # NO_FLOORPLAN=1: reset and argument pipelines only, placer unconstrained
   if [ -f "$SPEC" ] && [ -z "$NO_RELAY" ]; then  # relays on the streams between pblocks, then resets
     python3 "$ROOT/toolchain/tools/xo_floorplan.py" relay "$ROOT/kernels/$XO" "$T/relay.xo" "$SPEC"
     python3 "$ROOT/toolchain/tools/xo_floorplan.py" reset "$T/relay.xo" "$T/kernel.xo" ${RST_STAGES:-3}
@@ -69,7 +70,7 @@ if [ -n "$TIMING" ]; then
   v++ --link --target hw --platform xilinx_u55c_gen3x16_xdma_3_202210_1 --config "$T/link.cfg" \
     --temp_dir "$T/_x" --log_dir "$T/_x/logs" --report_dir "$T/_x/reports" --kernel_frequency ${FREQ:-300} $PROPS \
     --vivado.prop run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore \
-    --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore \
+    --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=${PLACE_DIRECTIVE:-Explore} \
     --vivado.prop run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1 \
     --vivado.prop run.impl_1.STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore \
     --vivado.prop run.impl_1.STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE=Explore \
