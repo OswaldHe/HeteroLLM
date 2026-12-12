@@ -60,6 +60,41 @@ def pipeline_reset(text: str, stages: int) -> tuple[str, int]:
     return body[: decl.end() + 1] + insert + body[decl.end() + 1:], len(conns)
 
 
+def pipeline_scalars(text: str, stages: int) -> tuple[str, int]:
+    """In the top module (the one with control_s_axi), give each task instance's copy of a scalar
+    argument (`.x(<inst>___x__q0)`, a wire from the AXI-Lite register) its own register chain: a
+    register in SLR0 otherwise drives tasks two SLRs away in one cycle. The host writes the
+    arguments in AXI-Lite transactions many kernel cycles before the one that sets ap_start, so a
+    few cycles of delay are never observed."""
+    if "control_s_axi" not in text:
+        return text, 0
+    # task ports only: `.x(x)` with the wire's own name is the FSM's output that drives it
+    conns = [m for m in re.finditer(r"\.(\w+)\(\s*(\w+___\w+__q0)\s*\)", text) if m.group(1) != m.group(2)]
+    if not conns:
+        return text, 0
+    out, last, regs = [], 0, []
+    for k, m in enumerate(conns):
+        wire = m.group(2)
+        w = re.search(rf"^\s*wire\s*(\[[^\]]+\])?\s*{re.escape(wire)}\s*;", text, re.M)
+        if not w:
+            raise ValueError(f"no declaration of {wire}")
+        width = w.group(1) or ""
+        out.append(text[last:m.start()])
+        out.append(f".{m.group(1)}(__hl_arg_{k}_{stages - 1})")
+        last = m.end()
+        chain = [f'(* shreg_extract = "no" *) reg {width} __hl_arg_{k}_{i};\n' for i in range(stages)]
+        chain.append(f"always @(posedge ap_clk) begin __hl_arg_{k}_0 <= {wire}; "
+                     + " ".join(f"__hl_arg_{k}_{i} <= __hl_arg_{k}_{i - 1};" for i in range(1, stages)) + " end\n")
+        regs += chain
+    out.append(text[last:])
+    body = "".join(out)
+    # after the last wire declaration, so that every source wire is declared before its use
+    decls = list(re.finditer(r"^\s*wire\b[^;]*;\s*$", body, re.M))
+    at = decls[-1].end() + 1
+    insert = "// per-instance scalar argument pipelines (xo_floorplan.py reset)\n" + "".join(regs)
+    return body[:at] + insert + body[at:], len(conns)
+
+
 def cmd_reset(src: str, dst: str, stages: int = 3) -> None:
     total = 0
     with zipfile.ZipFile(src) as zin, tempfile.NamedTemporaryFile(suffix=".xo", delete=False) as tmp:
@@ -73,7 +108,13 @@ def cmd_reset(src: str, dst: str, stages: int = 3) -> None:
                         if n:
                             total += n
                             print(f"{info.filename.rsplit('/', 1)[-1]}: {n} instance resets pipelined")
-                            data = new.encode()
+                            text = new
+                    if "__hl_arg_" not in text:
+                        new, n = pipeline_scalars(text, stages)
+                        if n:
+                            print(f"{info.filename.rsplit('/', 1)[-1]}: {n} scalar argument connections pipelined")
+                            text = new
+                    data = text.encode()
                 zout.writestr(info, data)
         tmp_path = tmp.name
     shutil.move(tmp_path, dst)
