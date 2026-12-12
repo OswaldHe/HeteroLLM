@@ -52,7 +52,7 @@ if [ -n "$TIMING" ]; then
   # placement, a ${FREQ:-300} MHz target, Explore placement/routing, aggressive physical
   # optimization after placement and after routing.
   cd "$ROOT/kernels" && xilinx_tools impl
-  BASE=${XO%.xo}; T=$ROOT/kernels/${BASE}_timing; mkdir -p "$T"
+  BASE=${XO%.xo}; T=$ROOT/kernels/${BASE}_timing${XSUF:-.timing}; mkdir -p "$T"  # per output: builds do not share a work directory
   PROPS=""; SPEC=$ROOT/kernels/${BASE}_floorplan.json
   if [ -f "$SPEC" ] && [ -z "$NO_RELAY" ]; then  # relays on the streams between pblocks, then resets
     python3 "$ROOT/toolchain/tools/xo_floorplan.py" relay "$ROOT/kernels/$XO" "$T/relay.xo" "$SPEC"
