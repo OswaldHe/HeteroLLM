@@ -207,8 +207,29 @@ void l8_core(const int n_pages, const int pages_per_ch, const int reload_from, t
     }
 }
 
+// The channels' candidate lists reach the top-k through a merge tree (L8_CH -> L8_CH / L8_MERGE
+// -> 1), each list forwarded whole in channel order: reading cand_in[c] for a variable c in the
+// top-k put a 16-way mux of the streams' data and empty flags in front of its compares (15 logic
+// levels, the slowest path at 223 MHz).
+constexpr int L8_MERGE = 4;
+static_assert(L8_CH == L8_MERGE * L8_MERGE, "two merge levels");
+
+void l8_merge_ch(tapa::istreams<ap_uint<64>, L8_MERGE>& in, tapa::ostream<ap_uint<64>>& out) {
+    for (int i = 0; i < L8_MERGE * L8_TOP_K; ++i) {
+#pragma HLS pipeline II=1
+        out.write(in[i / L8_TOP_K].read());
+    }
+}
+
+void l8_merge_all(tapa::istreams<ap_uint<64>, L8_MERGE>& in, tapa::ostream<ap_uint<64>>& out) {
+    for (int i = 0; i < L8_CH * L8_TOP_K; ++i) {
+#pragma HLS pipeline II=1
+        out.write(in[i / (L8_MERGE * L8_TOP_K)].read());
+    }
+}
+
 // Final top-k over the channels' lists (keys carry global page ids).
-void l8_topk(tapa::istreams<ap_uint<64>, L8_CH>& cand_in, tapa::ostream<int>& id_out) {
+void l8_topk(tapa::istream<ap_uint<64>>& cand_in, tapa::ostream<int>& id_out) {
     static ap_uint<64> keys[L8_TOP_K];  // persists between runs; current slots carry the epoch
     static bool tag[L8_TOP_K];
     static bool epoch_of = false;
@@ -216,12 +237,10 @@ void l8_topk(tapa::istreams<ap_uint<64>, L8_CH>& cand_in, tapa::ostream<int>& id
 #pragma HLS array_partition variable=tag complete
     const bool epoch = !epoch_of;
     epoch_of = epoch;
-    for (int c = 0; c < L8_CH; ++c) {
-        for (int s = 0; s < L8_TOP_K; ++s) {
+    for (int i = 0; i < L8_CH * L8_TOP_K; ++i) {
 #pragma HLS pipeline II=1
-            const ap_uint<64> key = cand_in[c].read();
-            if (key != 0) l8_insert(keys, tag, epoch, key);
-        }
+        const ap_uint<64> key = cand_in.read();
+        if (key != 0) l8_insert(keys, tag, epoch, key);
     }
     for (int s = 0; s < L8_TOP_K; ++s) {
 #pragma HLS pipeline II=1
@@ -253,6 +272,8 @@ void lserve_bound8_top(const int n_pages, const int pages_per_ch, const int relo
     tapa::streams<l8_qvec, L8_CH> q_fifo("q_fifo");
     tapa::streams<l8_line, L8_CH, 16> page_fifo("page_fifo");
     tapa::streams<ap_uint<64>, L8_CH, L8_TOP_K> cand_fifo("cand_fifo");
+    tapa::streams<ap_uint<64>, L8_MERGE> merged("merged");
+    tapa::stream<ap_uint<64>> cand_all("cand_all");
     tapa::streams<int, L8_CH> ch_fifo("ch_fifo");
     tapa::stream<int> ids("ids");
     tapa::task()
@@ -260,7 +281,9 @@ void lserve_bound8_top(const int n_pages, const int pages_per_ch, const int relo
         .invoke<tapa::join>(l8_query, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q_fifo)
         .invoke<tapa::join, L8_CH>(l8_read_pages, pages_per_ch, reload_from, page_mem, page_fifo)
         .invoke<tapa::join, L8_CH>(l8_core, n_pages, pages_per_ch, reload_from, ch_fifo, q_fifo, page_fifo, cand_fifo)
-        .invoke<tapa::join>(l8_topk, cand_fifo, ids)
+        .invoke<tapa::join, L8_MERGE>(l8_merge_ch, cand_fifo, merged)
+        .invoke<tapa::join>(l8_merge_all, merged, cand_all)
+        .invoke<tapa::join>(l8_topk, cand_all, ids)
         .invoke<tapa::join>(l8_write_ids, topk_id_mem, ids);
 }
 
