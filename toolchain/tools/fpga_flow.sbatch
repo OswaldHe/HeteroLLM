@@ -53,10 +53,15 @@ if [ -n "$TIMING" ]; then
   # optimization after placement and after routing.
   cd "$ROOT/kernels" && xilinx_tools impl
   BASE=${XO%.xo}; T=$ROOT/kernels/${BASE}_timing; mkdir -p "$T"
-  python3 "$ROOT/toolchain/tools/xo_floorplan.py" reset "$ROOT/kernels/$XO" "$T/kernel.xo" ${RST_STAGES:-3}
-  PROPS=""
-  if [ -f "$ROOT/kernels/${BASE}_floorplan.json" ]; then
-    python3 "$ROOT/toolchain/tools/xo_floorplan.py" tcl "$ROOT/kernels/${BASE}_floorplan.json" "$T/floorplan.tcl"
+  PROPS=""; SPEC=$ROOT/kernels/${BASE}_floorplan.json
+  if [ -f "$SPEC" ] && [ -z "$NO_RELAY" ]; then  # relays on the streams between pblocks, then resets
+    python3 "$ROOT/toolchain/tools/xo_floorplan.py" relay "$ROOT/kernels/$XO" "$T/relay.xo" "$SPEC"
+    python3 "$ROOT/toolchain/tools/xo_floorplan.py" reset "$T/relay.xo" "$T/kernel.xo" ${RST_STAGES:-3}
+  else
+    python3 "$ROOT/toolchain/tools/xo_floorplan.py" reset "$ROOT/kernels/$XO" "$T/kernel.xo" ${RST_STAGES:-3}
+  fi
+  if [ -f "$SPEC" ]; then
+    python3 "$ROOT/toolchain/tools/xo_floorplan.py" tcl "$SPEC" "$T/floorplan.tcl" "$T/relay.xo.relays.json"
     PROPS="--vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$T/floorplan.tcl"
   fi
   # connectivity only from the kernel's link config (its strategy line would override the directives)
