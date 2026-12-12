@@ -66,6 +66,17 @@ if [ -n "$TIMING" ]; then
     python3 "$ROOT/toolchain/tools/xo_floorplan.py" tcl "$SPEC" "$T/floorplan.tcl" "$T/relay.xo.relays.json"
     PROPS="--vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$T/floorplan.tcl"
   fi
+  if [ "${FREQ:-300}" != 300 ]; then
+    # For any kernel frequency but the platform's 300 MHz, vpl writes _user_impl_clk.xdc with
+    # -multiply_by 1 -divide_by 1 from the MMCM's 100 MHz input: the kernel clock was timed at 100 MHz
+    # (a 250 MHz request closed at ~107 MHz). Restate it at FREQ before opt_design.
+    M=level0_i/ulp/ulp_ucs/inst/aclk_kernel_00_hierarchy/clkwiz_aclk_kernel_00/inst/CLK_CORE_DRP_I/clk_inst/mmcme4_adv_inst
+    cat > "$T/kernel_clock.tcl" <<KCLK
+create_generated_clock -name clk_kernel_00_unbuffered_net -multiply_by ${FREQ} -divide_by 100 -source [get_pins $M/CLKIN1] [get_pins $M/CLKOUT0]
+puts "kernel_clock.tcl: clk_kernel_00 period [get_property PERIOD [get_clocks clk_kernel_00_unbuffered_net]] ns"
+KCLK
+    PROPS="$PROPS --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$T/kernel_clock.tcl"
+  fi
   # connectivity only from the kernel's link config (its strategy line would override the directives)
   awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^kernel_frequency/' "$ROOT/kernels/${BASE}_link.cfg" > "$T/link.cfg"
   v++ --link --target hw --platform xilinx_u55c_gen3x16_xdma_3_202210_1 --config "$T/link.cfg" \
