@@ -146,14 +146,19 @@ def cmd_tcl(spec_path: str, dst: str, relays_path: str = "") -> None:
         for fifo, (a, b) in json.load(open(relays_path)).items():
             spec["pblocks"][a].append(f"{fifo}/p")
             spec["pblocks"][b].append(f"{fifo}/c")
-            ya, yb = int(a[-1]), int(b[-1])  # SLR<n> pblocks: pin the middle stage across two boundaries
-            if a.startswith("SLR") and b.startswith("SLR") and abs(ya - yb) == 2 and "SLR1" in spec["pblocks"]:
-                spec["pblocks"]["SLR1"].append(f"{fifo}/m")
-    lines = [f"# Soft pblocks for {top} (tools/xo_floorplan.py tcl {os.path.basename(spec_path)})"]
+            # SLR<n> and SLOT_X<i>Y<n> both end in their SLR: across two boundaries the middle
+            # stage goes to an SLR1 pblock (the slot in the SLR2 end's column if the spec has one)
+            if abs(int(a[-1]) - int(b[-1])) == 2:
+                far = a if a[-1] == "2" else b
+                mids = [n for n in spec["pblocks"] if n[-1] == "1"]
+                mids.sort(key=lambda n: (n != far.replace("Y2", "Y1"), n != "SLR1"))
+                if mids:
+                    spec["pblocks"][mids[0]].append(f"{fifo}/m")
+    lines = [f"# Pblocks for {top} (tools/xo_floorplan.py tcl {os.path.basename(spec_path)})"]
     for name, cells in spec["pblocks"].items():
         pb = f"hl_{name}"
         lines += [f"create_pblock {pb}",
-                  f"set_property IS_SOFT 1 [get_pblocks {pb}]",
+                  f"set_property IS_SOFT {int(spec.get('soft', True))} [get_pblocks {pb}]",
                   f"set_property PARENT pblock_dynamic_region [get_pblocks {pb}]"]
         lines += [f"resize_pblock {pb} {r}" for r in ranges[name]]
         for c in cells:

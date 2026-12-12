@@ -2,8 +2,9 @@
   "top": "dsa8_indexer_top",
   "pblocks": {
     "SLR0": ["d8_read_q_0", "d8_read_w_0", "d8_read_shift_0", "d8_read_keys_0", "d8_read_keys_1", "d8_read_keys_2",
-             "d8_read_keys_3", "d8_score_0", "d8_topk_0", "d8_write_ids_0"],
-    "SLR1": ["d8_channel_0", "d8_channel_1"],
-    "SLR2": ["d8_channel_2", "d8_channel_3"]
+             "d8_read_keys_3", "d8_score_0", "d8_topk_0", "d8_write_ids_0", "d8_channel_0"],
+    "SLR1": ["d8_channel_1"],
+    "SLOT_X0Y2": ["d8_channel_2"],
+    "SLOT_X1Y2": ["d8_channel_3"]
   }
 }
