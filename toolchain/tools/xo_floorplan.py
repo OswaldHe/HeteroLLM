@@ -9,7 +9,13 @@
       own `stages`-deep register chain (equal depth, so all tasks still leave reset in the same
       cycle); the placer puts each chain next to its sinks and may replicate its last stage.
 
-  xo_floorplan.py tcl <spec.json> <out.tcl>
+  xo_floorplan.py relay <in.xo> <out.xo> <spec.json>
+      Replace each top-level FIFO whose producer and consumer sit in different pblocks of the
+      spec by hl_relay_fifo (tools/hl_relay_fifo.v): register-to-register crossing with a credit
+      ("almost full") return path instead of a full/empty handshake across SLRs in one cycle.
+      Writes <out.xo>.relays.json, which `tcl` uses to pin each relay's parts.
+
+  xo_floorplan.py tcl <spec.json> <out.tcl> [relays.json]
       Soft pblocks for kernel instances, one per entry of the spec:
         {"top": "dsa8_indexer_top",
          "pblocks": {"SLR1": ["d8_channel_0", "d8_channel_1"], "SLR0": ["d8_topk_0", ...]}}
@@ -74,6 +80,53 @@ def cmd_reset(src: str, dst: str, stages: int = 3) -> None:
     print(f"{dst}: {total} reset connections pipelined ({stages} stages)")
 
 
+INST_RE = re.compile(r"^([A-Za-z_]\w*)\n(#\((?:.|\n)*?\n\)\n)?([A-Za-z_]\w*)\n\((.*?)\n\);", re.M | re.S)
+
+
+def stream_ends(text: str) -> dict:
+    """FIFO instance -> (producer instance, consumer instance), from the wire names TAPA uses."""
+    fifos, writers, readers = set(), {}, {}
+    for m in INST_RE.finditer(text):
+        mod, inst, body = m.group(1), m.group(3), m.group(4)
+        if mod in ("fifo", "hl_relay_fifo"):
+            fifos.add(inst)
+            continue
+        for w in re.findall(r"\(\s*([A-Za-z_]\w*)__din\s*\)", body):
+            writers[w] = inst
+        for w in re.findall(r"\(\s*([A-Za-z_]\w*)__dout\s*\)", body):
+            readers[w] = inst
+    return {f: (writers.get(f), readers.get(f)) for f in fifos}
+
+
+def cmd_relay(src: str, dst: str, spec_path: str) -> None:
+    spec = json.load(open(spec_path))
+    top = spec["top"]
+    where = {c: pb for pb, cells in spec["pblocks"].items() for c in cells}
+    relay_src = open(os.path.join(HERE, "hl_relay_fifo.v")).read()
+    relays = {}
+    with zipfile.ZipFile(src) as zin, tempfile.NamedTemporaryFile(suffix=".xo", delete=False) as tmp:
+        with zipfile.ZipFile(tmp, "w") as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                name = info.filename.rsplit("/", 1)[-1]
+                if "/src/" in info.filename and name == f"{top}.v":
+                    text = data.decode()
+                    for fifo, (prod, cons) in stream_ends(text).items():
+                        a, b = where.get(prod), where.get(cons)
+                        if a and b and a != b:
+                            relays[fifo] = [a, b]
+                            text = re.sub(rf"^fifo(\n#\((?:.|\n)*?\n\)\n{re.escape(fifo)}\n\()",
+                                          r"hl_relay_fifo\1", text, count=1, flags=re.M)
+                    data = text.encode()
+                elif "/src/" in info.filename and name == "fifo.v" and "module hl_relay_fifo" not in data.decode():
+                    data = (data.decode() + "\n" + relay_src).encode()
+                zout.writestr(info, data)
+        tmp_path = tmp.name
+    shutil.move(tmp_path, dst)
+    json.dump(relays, open(dst + ".relays.json", "w"), indent=1)
+    print(f"{dst}: {len(relays)} relays: " + ", ".join(f"{f} {a}->{b}" for f, (a, b) in sorted(relays.items())))
+
+
 def slot_ranges() -> dict:
     dev = json.load(open(DEVICE))
     out = {}
@@ -85,9 +138,17 @@ def slot_ranges() -> dict:
     return out
 
 
-def cmd_tcl(spec_path: str, dst: str) -> None:
+def cmd_tcl(spec_path: str, dst: str, relays_path: str = "") -> None:
     spec = json.load(open(spec_path))
     top, ranges = spec["top"], slot_ranges()
+    spec = {**spec, "pblocks": {k: list(v) for k, v in spec["pblocks"].items()}}
+    if relays_path and os.path.exists(relays_path):
+        for fifo, (a, b) in json.load(open(relays_path)).items():
+            spec["pblocks"][a].append(f"{fifo}/p")
+            spec["pblocks"][b].append(f"{fifo}/c")
+            ya, yb = int(a[-1]), int(b[-1])  # SLR<n> pblocks: pin the middle stage across two boundaries
+            if a.startswith("SLR") and b.startswith("SLR") and abs(ya - yb) == 2 and "SLR1" in spec["pblocks"]:
+                spec["pblocks"]["SLR1"].append(f"{fifo}/m")
     lines = [f"# Soft pblocks for {top} (tools/xo_floorplan.py tcl {os.path.basename(spec_path)})"]
     for name, cells in spec["pblocks"].items():
         pb = f"hl_{name}"
@@ -107,7 +168,9 @@ def cmd_tcl(spec_path: str, dst: str) -> None:
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "reset":
         cmd_reset(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 3)
-    elif len(sys.argv) == 4 and sys.argv[1] == "tcl":
-        cmd_tcl(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == "relay":
+        cmd_relay(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) in (4, 5) and sys.argv[1] == "tcl":
+        cmd_tcl(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else "")
     else:
         sys.exit(__doc__)
