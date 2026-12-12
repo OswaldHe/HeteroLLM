@@ -24,7 +24,10 @@
 constexpr int D8_HEADS = 64;
 constexpr int D8_DIM = 128;
 constexpr int D8_TOP_K = 2048;
-constexpr int D8_KCH = 4;                            // key channels (HBM ports)
+#ifndef D8_KCH_N
+#define D8_KCH_N 4  // -DD8_KCH_N=2: half the MAC engines, for a higher clock (kernel and host alike)
+#endif
+constexpr int D8_KCH = D8_KCH_N;                      // key channels (HBM ports)
 constexpr int D8_LANES = 64;                         // int8 per 512-bit line
 constexpr int D8_KEY_LINES = D8_DIM / D8_LANES;      // 2 lines per key
 constexpr int D8_HG = 4;                             // head groups per channel

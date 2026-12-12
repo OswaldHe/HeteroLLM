@@ -31,6 +31,7 @@ case "$KERNEL" in
   hmt)      XO=hmt/hmt.xo;                    ENV=HETEROLLM_HMT_BITSTREAM;    TC="hw: the U55C HMT*" ;;
   engram)   XO=deepseek_engram/engram.xo;     ENV=HETEROLLM_ENGRAM_BITSTREAM; TC="hw: the U55C DeepSeek Engram*" ;;
   dsa-hl8)  XO=dsa_indexer/dsa_hl8.xo;        ENV=HETEROLLM_DSA_HL8_BITSTREAM; TC="hw: the U55C int8 indexer*" ;;
+  dsa-hl8-2ch) XO=dsa_indexer/dsa_hl8_2ch.xo; ENV=HETEROLLM_DSA_HL8_BITSTREAM; TC="hw: the U55C int8 indexer*" ;;  # host: -DD8_KCH_N=2
   lserve8)  XO=lserve/lserve_bound8.xo;       ENV=HETEROLLM_LSERVE8_BITSTREAM; TC="hw: the U55C LServe int8*" ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
