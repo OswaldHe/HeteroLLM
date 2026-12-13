@@ -15,7 +15,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 3.0149999999999998e-05
+   "seconds": 3.11e-05
   },
   {
    "stage": "prepare_mem",
@@ -23,7 +23,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 5.2e-05
+   "seconds": 4.9579999999999996e-05
   },
   {
    "stage": "prepare_mem",
@@ -31,7 +31,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.000143229
+   "seconds": 0.00014101899999999999
   },
   {
    "stage": "prepare_mem",
@@ -39,7 +39,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 0.0006245059999999999
+   "seconds": 0.000619806
   },
   {
    "stage": "apply_mem",
@@ -47,7 +47,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 0.0006264014999999999
+   "seconds": 0.0006343365
   },
   {
    "stage": "apply_mem",
@@ -55,7 +55,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 0.0006242309999999999
+   "seconds": 0.000623267
   },
   {
    "stage": "apply_mem",
@@ -63,7 +63,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.0006284605
+   "seconds": 0.0006310765
   },
   {
    "stage": "apply_mem",
@@ -71,7 +71,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 0.0006298215
+   "seconds": 0.0006222909999999999
   },
   {
    "stage": "compute_rel+retrieval",
@@ -79,7 +79,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 2.9115e-05
+   "seconds": 5.06595e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -87,7 +87,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 2.95895e-05
+   "seconds": 4.6359999999999997e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -95,7 +95,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 3.382949999999999e-05
+   "seconds": 4.97745e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -103,7 +103,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 4.84795e-05
+   "seconds": 7.008e-05
   }
  ],
  "energy": [
@@ -116,22 +116,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.000724832020302556,
+   "forward_s": 0.0007166907168116959,
    "busy_s": {
-    "dense": 0.0006264014999999999,
-    "df": 2.9115e-05
+    "dense": 0.0006343365,
+    "df": 5.06595e-05
    },
    "power_w": {
-    "dense": 57.62406015037594,
-    "df": 28.83504
+    "dense": 57.392857142857146,
+    "df": 29.979136000000004
    },
    "idle_w": {
     "dense": 43.0,
-    "df": 29.2612
+    "df": 28.675365818181817
    },
    "energy_j": {
-    "dense": 0.041767763936833,
-    "df": 0.020900560298705014
+    "dense": 0.04113292792558555,
+    "df": 0.02148576846923532
    }
   },
   {
@@ -143,22 +143,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0014727817201611087,
+   "forward_s": 0.0007095042905911896,
    "busy_s": {
-    "dense": 0.0006242309999999999,
-    "df": 2.95895e-05
+    "dense": 0.000623267,
+    "df": 4.6359999999999997e-05
    },
    "power_w": {
-    "dense": 56.94186046511628,
-    "df": 28.868413142857143
+    "dense": 63.57988165680474,
+    "df": 30.019456
    },
    "idle_w": {
     "dense": 43.0,
-    "df": 29.2612
+    "df": 28.675365818181817
    },
    "energy_j": {
-    "dense": 0.08386293120498778,
-    "df": 0.042516871166858705
+    "dense": 0.04511019883078303,
+    "df": 0.021298932833213432
    }
   },
   {
@@ -170,22 +170,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0007258968554247353,
+   "forward_s": 0.0007248243935212357,
    "busy_s": {
-    "dense": 0.0006284605,
-    "df": 3.382949999999999e-05
+    "dense": 0.0006310765,
+    "df": 4.97745e-05
    },
    "power_w": {
-    "dense": 60.17857142857143,
-    "df": 28.944070545454544
+    "dense": 61.603896103896105,
+    "df": 30.047268571428575
    },
    "idle_w": {
     "dense": 43.0,
-    "df": 29.2612
+    "df": 28.675365818181817
    },
    "energy_j": {
-    "dense": 0.043683435763952824,
-    "df": 0.02101040979213716
+    "dense": 0.044652006632051704,
+    "df": 0.021778993219255402
    }
   },
   {
@@ -197,22 +197,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0007435871400700737,
+   "forward_s": 0.0007379278325167327,
    "busy_s": {
-    "dense": 0.0006298215,
-    "df": 4.84795e-05
+    "dense": 0.0006222909999999999,
+    "df": 7.008e-05
    },
    "power_w": {
-    "dense": 58.24647887323944,
-    "df": 29.054715333333334
+    "dense": 59.064748201438846,
+    "df": 30.1752064
    },
    "idle_w": {
     "dense": 43.0,
-    "df": 29.2612
+    "df": 28.675365818181817
    },
    "energy_j": {
-    "dense": 0.04331133264450408,
-    "df": 0.02160471268026345
+    "dense": 0.043585521618434354,
+    "df": 0.022267124654497043
    }
   }
  ],
@@ -228,6 +228,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.204779743938948e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -241,6 +243,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.3794624662402426e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -254,6 +258,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.3938115500761644e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -267,6 +273,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.1072625827342647e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   }
  ],
@@ -280,7 +288,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 676.8855
+   "forward_us": 712.2455
   },
   {
    "env": {
@@ -291,7 +299,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 675.271
+   "forward_us": 687.956
   },
   {
    "env": {
@@ -302,7 +310,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 683.865
+   "forward_us": 697.6255
   },
   {
    "env": {
@@ -313,7 +321,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 705.635
+   "forward_us": 710.5355
   }
  ]
 }
