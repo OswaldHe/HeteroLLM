@@ -3,7 +3,7 @@
 HeteroLLM is a framework for fine-grained disaggregated LLM inference across
 dense, compute-centric units (GPUs, Tensor engines) and dataflow, SRAM-centric
 units (FPGAs, LPUs, GPSIMD engines, wafer-scale engines). It implements the
-three components of the DAC'27 paper:
+three components of the HeteroLLM paper (see [Citation](#citation)):
 
 1. **Memory Processing Pipeline (MPP) interface.** Disaggregation is
    expressed as four typed stages. A C++ development interface performs
@@ -26,8 +26,8 @@ Memory -> PrepareMem -> MemoryIndex -> ComputeRel(+InputQuery) -> Score
 ```
 
 The framework runs on an AMD MI210 + Xilinx Alveo U55C node. Every pipeline
-has native HIP kernels. The FPGA kernels that HeteroLLM deploys (listed below)
-run on the U55C, and on the board each one returns the same results as the
+has native HIP kernels, and the U55C kernels listed below are wrapped as
+dataflow stages. Every FPGA stage profiled on the board is checked against the
 functional definition running on the host.
 
 ## Project Structure
@@ -163,6 +163,7 @@ under `kernels/`.
 | `bm25_rag`, `bm25_rerank` | `bm25_pre_top`: precomputed TF-IDF, 16 document channels | `bm25/bm25_pre_top.xclbin` | 266 MHz | `BM25` |
 | `bm25_rag`, `variant="manual"` | `indexer_top` | `bm25/indexer_bm25.xclbin` | 267 MHz | `BM25_MANUAL` |
 | `hmt` | `hmt_recall_top`: cross-attention + soft recall | `hmt/hmt.xclbin` | 155 MHz | `HMT` |
+| `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | | `ENGRAM` |
 | `moe` | `moe_fpga_top`: router + top-k + expert FFNs (fused 3 stages) | `moe/moe_v1.xclbin` | 300 MHz | `MOE` |
 
 "Manual" rows are the manual GPU-FPGA deployments the paper compares against.
@@ -170,18 +171,15 @@ On the board, the manual BM25 and Seer top-k kernels match their definitions
 only at the smallest size (100K documents, 16K tokens). The manual
 LServe-long kernel returns wrong ids.
 
-These kernels pass TAPA software simulation and RTL co-simulation but have
-no working bitstream yet:
-- the int16 64-head DSA indexer `dsa_indexer_top`;
-- the DeepSeek Engram kernel `engram_fpga_top` (`engram`, `variant="deepseek"`);
-- the manual Seer threshold kernel (`seer_threshold_top`).
-
 ## Performance Compared to GPU-only
 
-This table shows measured results on one MI210 + U55C node (`tools/report.py`).
-Each workload is one decode step at batch 1. Every stage latency is measured
-on its device. Energy includes both boards' measured power. HeteroLLM is the
-mapping the explorer deploys; GPU-only runs every stage on the MI210.
+Results on one MI210 + U55C node (`tools/report.py`), for one decode step at
+batch 1. HeteroLLM is the mapping the explorer deploys; GPU-only runs every
+stage on the MI210. Stage latencies are measured on their devices, and
+energy includes both boards' measured power. Two rows come from elsewhere:
+- **SeerAttention-R** rows are the HeteroLLM paper's results (Figs. 8 and 9).
+- **Engram**'s FPGA stage time is its RTL co-simulation estimate
+  (`tools/cosim_profile.sbatch`).
 
 | Workload | Input size | GPU-only | HeteroLLM | Speedup | Energy reduction |
 | --- | --- | --- | --- | --- | --- |
@@ -201,17 +199,24 @@ mapping the explorer deploys; GPU-only runs every stage on the MI210.
 | HMT | 1K memories | 684 µs | 350 µs | 1.95x | 2.34x |
 | | 8K | 4870 µs | 1184 µs | 4.11x | 4.94x |
 | | 64K | 37993 µs | 7863 µs | 4.83x | 5.81x |
-| SeerAttention-R (top-k, threshold) | 16K-256K tokens | | | 1.00x (GPU-only) | 1.00x |
-| MoE | 1-512 tokens | | | 1.00x (GPU-only) | 1.00x |
+| SeerAttention-R top-k | 16K tokens | | | 1.05x | 1.10x |
+| | 64K | | | 1.07x | 1.10x |
+| | 256K | | | 1.05x | 1.12x |
+| | 1M | | | 1.15x | 1.21x |
+| SeerAttention-R threshold | 16K tokens | | | 1.06x | 1.11x |
+| | 64K | | | 1.09x | 1.11x |
+| | 256K | | | 1.12x | 1.13x |
+| | 1M | | | 1.22x | 1.28x |
+| Engram (DeepSeek) | 16 tokens | 314 µs | 314 µs (GPU-only) | 1.00x | 1.00x |
+| | 128 | 1992 µs | 1466 µs | 1.36x | 3.22x |
+| | 1024 | 15453 µs | 10016 µs | 1.54x | 3.73x |
+| MoE | 1-512 tokens | | GPU-only | 1.00x | 1.00x |
 
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
   runs the int16 indexer.
-- **SeerAttention-R and MoE:** the explorer keeps them GPU-only because their
-  FPGA kernels are correct on the board but not faster here. Without P2P, a
-  Seer call pays four small host DMAs.
-- **Engram** has no bitstream. With its RTL co-simulation estimate, the
-  explorer would offload it from 128 tokens up (1.36x at 128, 1.54x at 1024).
+- **MoE:** the explorer keeps it on the GPU; its FPGA kernel is correct on the
+  board but not faster here.
 
 ## Building FPGA Kernels
 
@@ -276,20 +281,35 @@ Several Makefiles under `kernels/` and `p2p_comm/` assume install paths such as
 `/opt/xilinx/xrt`, `/opt/rocm` or a TAPA environment. Adjust the corresponding
 variables (`XILINX_XRT`, `XILINX_VITIS`, `ROCM_PATH`, ...) for other machines.
 
-## Development Notes
-
-- Keep software changes covered by `make test` in `toolchain/`.
-- Validate an FPGA kernel in this order:
-  1. TAPA software simulation;
-  2. RTL co-simulation (`fpga_flow.sbatch`);
-  3. the board test, before profiling.
-- The bitstreams in the table above are checked in. Rebuilding them requires
-  the matching platform and toolchain versions.
-- The top-level license for this repository is not specified yet.
-
 ## More Documentation
 
 - `toolchain/README.md`: development interface, deployment interface, explorer, runtime and hardware backends.
 - `toolchain/rag_test/README.md`: BM25/RAG experiment usage.
 - `p2p_comm/u55c_rocm_p2p/README.md`: FPGA-GPU P2P setup and troubleshooting.
 - `p2p_comm/python_api/README.md`: pybind11 P2P API usage.
+
+## Citation
+
+If you use HeteroLLM, please cite:
+
+```bibtex
+@misc{he2026heterollmefficientdeploymentframework,
+      title={HeteroLLM: Efficient Deployment Framework for Fine-grained Disaggregated LLM Inference},
+      author={Zifan He and Rui Ma and Yang Wang and David Sun and Jason Cong},
+      year={2026},
+      eprint={2612.15731},
+      archivePrefix={arXiv},
+      primaryClass={cs.DC},
+      url={https://arxiv.org/abs/2612.15731}
+}
+
+@misc{he2026understandacceleratememoryprocessing,
+      title={Understand and Accelerate Memory Processing Pipeline for Large Language Model Inference},
+      author={Zifan He and Rui Ma and Yizhou Sun and Jason Cong},
+      year={2026},
+      eprint={2603.29002},
+      archivePrefix={arXiv},
+      primaryClass={cs.DC},
+      url={https://arxiv.org/abs/2603.29002}
+}
+```

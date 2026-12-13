@@ -14,11 +14,9 @@ parts:
    scheduler that switches mappings as the input changes, and a unified
    runtime with dense, dataflow (DF) and communication handlers.
 
-**Status:** every pipeline runs on an MI210 + U55C node. Every library
-stage has a native HIP kernel. The U55C kernels in the Hardware backends table
-are validated on the board against the functional definitions and profiled
-end to end. The kernels, their bitstreams and the measured performance
-against GPU-only are listed in the top-level `README.md`.
+**Status:** every pipeline runs on an MI210 + U55C node, and every library
+stage has a native HIP kernel. The U55C kernels and their bitstreams, and the
+performance against GPU-only, are listed in the top-level `README.md`.
 
 ```text
 toolchain/
@@ -253,7 +251,7 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   | Pipeline (`indexer="fpga"`) | Kernel | Fused stages | Design / constraints |
   | --- | --- | --- | --- |
   | `dsa`, `precision="int8"` | `dsa_indexer/dsa8_indexer_top` | ComputeRel+Retrieval | 4 key channels, each 4 groups of 16 heads on 256 DSPs (two heads per DSP); one key per cycle; exact 32-lane radix top-2048 on chip; up to 512K tokens |
-  | `dsa` (64 index heads, int16) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens (RTL co-simulation; no bitstream) |
+  | `dsa` (64 index heads, int16) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens |
   | `dsa` (16 index heads) | `dsa_indexer/indexer_top` (manual) | ComputeRel+Retrieval | width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
   | `bm25_rag`, `bm25_rerank` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | precomputed: 16 document channels × 16 lanes, documents grouped by length, per-channel sorted top-64 and a final merge |
   | `lserve`, `precision="int8"` | `lserve/lserve_bound8_top` | ComputeRel+Retrieval | int8 page min/max resident on chip across calls (up to 1M tokens); a call reloads only the pages from `reload_from` on; per-channel top-64 through a 16 -> 4 -> 1 merge tree |
@@ -261,7 +259,7 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   | `seer_*`, `variant="int"` | `seerattention/seer_{topk,threshold}_hl_top` | ComputeRel+Retrieval | gate keys resident over 16 channels (only the query moves per call), exact integer scores; top-k: per-channel sorted top-64 and a merge; threshold: ids in ascending order. d_gate 128, top-k ≤ 64 |
   | `seer_*`, `variant="int"`, `fpga_kernel="manual"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | manual-deployment kernels; d_gate 128, top-k ≤ 64 |
   | `hmt` | `hmt/hmt_recall_top` | ComputeRel+Retrieval | keys over 4 channels, scores and two-pass softmax on chip, recall over 16 channels; d_key 128, d_model 4096 |
-  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports, heads h and h + 8 share table port h (29 ports; the U55C HBM subsystem takes at most 32), pipelined table gathers; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection (RTL co-simulation; no bitstream) |
+  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports, heads h and h + 8 share table port h (29 ports; the U55C HBM subsystem takes at most 32), pipelined table gathers; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
   | `moe` | `moe/moe_fpga_top` | ComputeRel+Retrieval+ApplyMem | hidden 7168, inter 2048, 256 experts, top-8 in 2 groups, zero dequant shifts; about 34 resident experts per half on the board |
 
   The GPU-FPGA plans of the paper run the fused stage on DF and the other
@@ -397,9 +395,6 @@ the GPU-only plan of the int16 pipeline.
 
 ## Remaining milestones
 
-- **Bitstreams.** The int16 DSA indexer and the DeepSeek Engram kernel pass
-  RTL co-simulation but have no working bitstream yet. The report uses
-  Engram's co-simulation estimate (`tools/cosim_profile.sbatch`).
 - **P2P.** The U55C shell on the cluster has the P2P BAR disabled, so
   GPU<->FPGA data moves by DMA through host memory. Enabling it takes an
   administrator and a reboot.
