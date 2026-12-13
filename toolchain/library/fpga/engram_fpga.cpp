@@ -152,7 +152,9 @@ private:
         const size_t out_bytes = static_cast<size_t>(n_out) * k::KV_PROJ_ROWS * sizeof(float);
         if (run_tokens_ != tokens.size() || run_out_ != n_out || run_version_ != version_) {
             tok_ = x->mapped_buffer(a_tok, tokens.size() * sizeof(int));
-            out_ = x->buffer(a_out, std::max<size_t>(out_bytes, 64));
+            // a bank no other port uses (tables HBM[0..7], weights HBM[8..23], tokens HBM[24]):
+            // the default, HBM[0], is table reader 0's bank
+            out_ = x->buffer_in_bank("HBM[25]", std::max<size_t>(out_bytes, 64));
             run_ = fpga::XrtRun(x);
             run_.set_arg(0, static_cast<int>(tokens.size()));
             run_.set_arg(1, n_out);
