@@ -316,6 +316,14 @@ xrt::device& loaded_device(const std::string& xclbin);
 /// slower than DMA for per-call data. HETEROLLM_P2P=0 turns them off, =force on.
 bool p2p_usable(xrt::device& device);
 
+/// bo.sync for per-call transfers (at most 1 MB) on a worker thread that busy-waits for work
+/// for HETEROLLM_XRT_DMA_SPIN_MS (default 20) after its last transfer, then sleeps; larger ones,
+/// or all with HETEROLLM_XRT_DMA_THREAD=0, in the caller. A small DMA waits ~14 us for its
+/// completion interrupt; a thread that slept before it (through a GPU stage) leaves its core in
+/// a deep idle state, and each transfer then takes ~21-24 us (c02, measured with
+/// build/onboard/bar_bench.cpp); the worker's core only idles for the transfers themselves.
+void dma_sync(xrt::bo& bo, xclBOSyncDirection dir, size_t n, size_t offset);
+
 /// Host access to FPGA HBM through a PCIe BAR mapping (p2p buffer objects) is write-combining:
 /// stores may wait in the CPU's combining buffers, and loads may be speculated. bar_written()
 /// after host stores makes them land in HBM before anything the host does next (a fence drains
@@ -374,10 +382,10 @@ public:
     /// Write `n` bytes at `offset` and push them to the device.
     static void upload(xrt::bo& bo, const void* src, size_t n, size_t offset = 0) {
         bo.write(src, n, offset);
-        bo.sync(XCL_BO_SYNC_BO_TO_DEVICE, n, offset);
+        dma_sync(bo, XCL_BO_SYNC_BO_TO_DEVICE, n, offset);
     }
     static void download(xrt::bo& bo, void* dst, size_t n, size_t offset = 0) {
-        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE, n, offset);
+        dma_sync(bo, XCL_BO_SYNC_BO_FROM_DEVICE, n, offset);
         bo.read(dst, n, offset);
     }
 

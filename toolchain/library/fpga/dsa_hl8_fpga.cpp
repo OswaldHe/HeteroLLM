@@ -150,7 +150,7 @@ private:
         }
         st.qw->write(qp.data(), qb, 0);
         st.qw->write(W.data(), wb, qb);
-        st.qw->sync(XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
+        fpga::dma_sync(*st.qw, XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
         ph.mark("query");
         st.run.set_arg(0, static_cast<int>(L));
         st.run.set_arg(1, static_cast<int>(L_pad));

@@ -6,7 +6,10 @@
 
 #include "heterollm/runtime/devices.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdlib>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -68,6 +71,84 @@ Loaded& loaded(const std::string& xclbin) {
 }  // namespace
 
 xrt::device& loaded_device(const std::string& xclbin) { return loaded(xclbin).device; }
+
+namespace {
+inline void cpu_relax() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+}
+
+/// One transfer at a time, handed over through `state_` (0 idle, 1 posted, 2 done).
+class DmaWorker {
+public:
+    static DmaWorker& get() {
+        static DmaWorker* w = new DmaWorker;  // never destroyed: the detached thread may outlive main
+        return *w;
+    }
+    void sync(xrt::bo& bo, xclBOSyncDirection dir, size_t n, size_t offset) {
+        std::lock_guard<std::mutex> one(callers_);
+        bo_ = &bo;
+        dir_ = dir;
+        n_ = n;
+        offset_ = offset;
+        err_ = nullptr;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            state_.store(1, std::memory_order_release);
+        }
+        cv_.notify_one();
+        while (state_.load(std::memory_order_acquire) != 2) cpu_relax();
+        state_.store(0, std::memory_order_relaxed);
+        if (err_) std::rethrow_exception(err_);
+    }
+
+private:
+    DmaWorker() {
+        const char* ms = std::getenv("HETEROLLM_XRT_DMA_SPIN_MS");
+        spin_ = std::chrono::milliseconds(ms ? std::atoi(ms) : 20);
+        std::thread([this] { loop(); }).detach();
+    }
+    void loop() {
+        for (;;) {
+            const auto until = std::chrono::steady_clock::now() + spin_;
+            while (state_.load(std::memory_order_acquire) != 1) {
+                if (std::chrono::steady_clock::now() > until) {
+                    std::unique_lock<std::mutex> g(mu_);
+                    cv_.wait(g, [this] { return state_.load(std::memory_order_acquire) == 1; });
+                    break;
+                }
+                cpu_relax();
+            }
+            try {
+                bo_->sync(dir_, n_, offset_);
+            } catch (...) {
+                err_ = std::current_exception();
+            }
+            state_.store(2, std::memory_order_release);
+        }
+    }
+    std::mutex callers_, mu_;
+    std::condition_variable cv_;
+    std::atomic<int> state_{0};
+    std::chrono::milliseconds spin_{20};
+    xrt::bo* bo_ = nullptr;
+    xclBOSyncDirection dir_ = XCL_BO_SYNC_BO_TO_DEVICE;
+    size_t n_ = 0, offset_ = 0;
+    std::exception_ptr err_;
+};
+}  // namespace
+
+void dma_sync(xrt::bo& bo, xclBOSyncDirection dir, size_t n, size_t offset) {
+    static const bool worker = [] {
+        const char* e = std::getenv("HETEROLLM_XRT_DMA_THREAD");
+        return !(e && std::string(e) == "0");
+    }();
+    if (worker && n <= (1u << 20))
+        DmaWorker::get().sync(bo, dir, n, offset);
+    else
+        bo.sync(dir, n, offset);
+}
 
 int XrtKernel::bank_index(const std::string& tag) const {
     for (const auto& m : xrt::xclbin(xclbin_).get_mems())

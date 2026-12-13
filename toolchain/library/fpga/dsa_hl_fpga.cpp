@@ -115,7 +115,7 @@ private:
         }
         st.qw->write(q.data(here()) + b * k::DSA_HEADS * k::DSA_DIM, qb, 0);
         st.qw->write(q.field_data<float>(1, here()) + b * k::DSA_HEADS, wb, qb);
-        st.qw->sync(XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
+        fpga::dma_sync(*st.qw, XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
         ph.mark("query");
         launch_(x, L, L_pad, *st.q, *st.w, st.keys, *st.ids);
         ph.mark("run");
