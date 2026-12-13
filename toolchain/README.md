@@ -346,12 +346,17 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   calibrates its own per-token model. `--check` compares every sweep point
   with the functional definitions on the host. A plan with DF stages is also
   compared with the same plan with those stages on the host, on the same
-  inputs, and that comparison decides the check.
+  inputs, and that comparison decides the check. Before the timed runs, every
+  plan runs back to back for `--warmup-seconds` (0.25 s), so latencies are
+  those of continuous decoding: the host's cores ramp their clocks over tens of
+  milliseconds, and until they have, each small host-FPGA DMA takes 25-35 us
+  instead of about 14 us.
   `tools/onboard_profile.sbatch` runs the board tests and then the GPU-only
   and GPU-FPGA profiles of every workload on an MI210 + U55C node:
   - `ONLY="dsa_int8 hmt"` profiles only those workloads;
   - `SKIP_TESTS=1` skips the tests;
-  - `TESTS="pattern;..."` runs only some test groups.
+  - `TESTS="pattern;..."` runs only some test groups;
+  - `OUT=<dir>` writes the profiles to another directory (comparisons).
 
   `tools/board_diag.sh` prints the wrappers' phase times.
 - **Measured energy.** `profile_pipeline.py --energy SECONDS` runs each plan

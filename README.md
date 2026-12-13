@@ -183,22 +183,22 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 
 | Workload | Input size | GPU-only | HeteroLLM | Speedup | Energy reduction |
 | --- | --- | --- | --- | --- | --- |
-| DSA (int8 indexer on the FPGA) | 8K tokens | 264 µs | 234 µs | 1.13x | 1.83x |
-| | 32K | 458 µs | 350 µs | 1.31x | 2.29x |
-| | 128K | 1335 µs | 852 µs | 1.57x | 2.95x |
-| | 512K | 4838 µs | 2861 µs | 1.69x | 3.31x |
-| LServe (int8 page bound on the FPGA) | 16K tokens | 672 µs | 671 µs | 1.00x | 0.97x |
-| | 64K | 683 µs | 664 µs | 1.03x | 1.00x |
-| | 256K | 706 µs | 674 µs | 1.05x | 1.02x |
-| | 1M | 763 µs | 698 µs | 1.09x | 1.05x |
-| BM25-RAG | 100K documents | 432 µs | 236 µs | 1.82x | 3.26x |
-| | 1M | 4081 µs | 1239 µs | 3.29x | 7.18x |
-| | 4M | 16507 µs | 4473 µs | 3.69x | 8.43x |
-| 2-stage RAG (BM25 + reranker) | 100K documents | 1039 µs | 828 µs | 1.25x | 1.37x |
-| | 1M | 4724 µs | 1845 µs | 2.56x | 3.36x |
-| HMT | 1K memories | 684 µs | 350 µs | 1.95x | 2.34x |
-| | 8K | 4870 µs | 1184 µs | 4.11x | 4.94x |
-| | 64K | 37993 µs | 7863 µs | 4.83x | 5.81x |
+| DSA (int8 indexer on the FPGA) | 8K tokens | 264 µs | 195 µs | 1.35x | 2.07x |
+| | 32K | 458 µs | 314 µs | 1.46x | 2.44x |
+| | 128K | 1335 µs | 819 µs | 1.63x | 2.95x |
+| | 512K | 4838 µs | 2862 µs | 1.69x | 3.18x |
+| LServe (int8 page bound on the FPGA) | 16K tokens | 672 µs | 645 µs | 1.04x | 1.02x |
+| | 64K | 683 µs | 643 µs | 1.06x | 1.04x |
+| | 256K | 706 µs | 654 µs | 1.08x | 1.05x |
+| | 1M | 763 µs | 671 µs | 1.14x | 1.10x |
+| BM25-RAG | 100K documents | 432 µs | 215 µs | 2.01x | 3.44x |
+| | 1M | 4081 µs | 1195 µs | 3.41x | 7.20x |
+| | 4M | 16507 µs | 4463 µs | 3.70x | 8.16x |
+| 2-stage RAG (BM25 + reranker) | 100K documents | 1039 µs | 812 µs | 1.28x | 1.40x |
+| | 1M | 4724 µs | 1846 µs | 2.56x | 3.45x |
+| HMT | 1K memories | 684 µs | 318 µs | 2.15x | 2.51x |
+| | 8K | 4870 µs | 1154 µs | 4.22x | 4.91x |
+| | 64K | 37993 µs | 7851 µs | 4.84x | 5.62x |
 | SeerAttention-R top-k | 16K tokens | | | 1.05x | 1.10x |
 | | 64K | | | 1.07x | 1.10x |
 | | 256K | | | 1.05x | 1.12x |
@@ -215,8 +215,12 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
   runs the int16 indexer.
-- **MoE:** the explorer keeps it on the GPU; its FPGA kernel is correct on the
-  board but not faster here.
+- **MoE:** the row above has 32 resident experts, more than the FPGA kernel
+  holds (8), so the explorer keeps every stage on the GPU. With 8 resident
+  experts and tokens routed to them, the GPU-FPGA plan (router, top-k and
+  expert FFNs on the FPGA) measured on the board takes 167 µs per step at 1
+  token, 410 µs at 16 and 2360 µs at 128, against 847, 7005 and 53606 µs
+  GPU-only. Both plans' outputs equal the functional definition's.
 
 ## Building FPGA Kernels
 
