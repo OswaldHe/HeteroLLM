@@ -63,8 +63,16 @@ def _compare(ref, got):
             err = float("inf")
             break
         if x.size:
-            scale = float(np.max(np.abs(x.astype(np.float64)))) or 1.0
-            err = max(err, float(np.max(np.abs(x.astype(np.float64) - y.astype(np.float64)))) / scale)
+            xf, yf = x.astype(np.float64), y.astype(np.float64)
+            fin = np.isfinite(xf)
+            scale = float(np.max(np.abs(xf[fin]), initial=0.0)) or 1.0
+            with np.errstate(invalid="ignore"):
+                diff = np.abs(xf - yf)
+            diff[(xf == yf) | (np.isnan(xf) & np.isnan(yf))] = 0.0
+            # NaN where the reference has a value (e.g. a poisoned output buffer the kernel never
+            # wrote) is an infinite error: max() with a NaN keeps its other argument
+            m = float(np.max(diff))
+            err = max(err, m / scale if np.isfinite(m) else float("inf"))
     res["output_rel_err"] = err
     return res
 
