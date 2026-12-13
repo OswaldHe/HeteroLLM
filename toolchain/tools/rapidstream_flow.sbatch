@@ -28,6 +28,7 @@ case "$KERNEL" in
   lserve8) XO=lserve/lserve_bound8.xo;  CFG=lserve/lserve_bound8_link.cfg;  OUT=lserve/lserve_bound8.xclbin ;;
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   moe)    XO=moe/moe.xo;                CFG=moe/moe_link.cfg;                OUT=moe/moe.xclbin ;;
+  moe-router) XO=moe/moe_router.xo;     CFG=moe/moe_router_link.cfg;         OUT=moe/moe_router.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
 # OUT_SUFFIX: name the bitstream next to the current one (e.g. .rsfix), not over it.
