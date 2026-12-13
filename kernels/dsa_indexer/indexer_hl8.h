@@ -221,7 +221,8 @@ void d8_mac(const int L_pad, tapa::istream<d8_qline>& q_in, tapa::istream<d8_lin
 #ifdef D8_QRING
                         s = s + qr[p][g * 8 + j][0] * kvr[g * 8 + j];
 #else
-                        s = s + qp[p][d0 + g * 8 + j] * kvr[g * 8 + j];
+                        const int d = d0 + g * 8 + j;
+                        s = s + qp[p][d] * kvr[g * 8 + j];
 #endif
                     }
                     const ap_int<D8_PACK> odd = s(D8_PACK - 1, 0);  // sign-extended low field
@@ -478,6 +479,7 @@ void d8_topk(const int L, const int L_pad, tapa::istream<d8_pair>& score_in, tap
         }
         const d8_count n_eq = d8_popcount(eq);
         remaining -= n_eq < rem ? int(n_eq) : int(rem);
+#ifdef D8_TOPK_COMPACT
         const d8_count cnt = d8_popcount(take);
         // Taken ids go to consecutive positions n_out, n_out + 1, ..., one static write per bank
         // (bank = position mod D8_SLANES). Compaction: taken lane j moves down by the number of
@@ -545,6 +547,32 @@ void d8_topk(const int L, const int L_pad, tapa::istream<d8_pair>& score_in, tap
             const int pos = n_out + o;
             if (cv[b] && pos < D8_TOP_K) ids_buf[b][pos / D8_SLANES] = cid[b];
         }
+#else
+        d8_count rank[D8_SLANES];
+#pragma HLS array_partition variable=rank complete
+        for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+            rank[j] = d8_popcount(take & ((d8_lanes(1) << j) - 1));
+        }
+        const d8_count cnt = d8_popcount(take);
+        // Taken ids go to consecutive positions, distinct banks: bank b receives the taken lane
+        // of rank (b - n_out) mod D8_SLANES, one static write per bank.
+        for (int b = 0; b < D8_SLANES; ++b) {
+#pragma HLS unroll
+            const ap_uint<5> o = ap_uint<5>(b - n_out);
+            const int pos = n_out + o;
+            bool hit = false;
+            int id = 0;
+            for (int j = 0; j < D8_SLANES; ++j) {
+#pragma HLS unroll
+                if (take[j] && rank[j] == o) {
+                    hit = true;
+                    id = i * D8_SLANES + j;
+                }
+            }
+            if (hit && pos < D8_TOP_K) ids_buf[b][pos / D8_SLANES] = id;
+        }
+#endif
         n_out += cnt;
     }
     for (int r = 0; r < D8_TOP_K / 16; ++r) {
