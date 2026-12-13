@@ -29,6 +29,11 @@ case "$KERNEL" in
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   moe)    XO=moe/moe.xo;                CFG=moe/moe_link.cfg;                OUT=moe/moe.xclbin ;;
   moe-router) XO=moe/moe_router.xo;     CFG=moe/moe_router_link.cfg;         OUT=moe/moe_router.xclbin ;;
+  # manual-deployment kernels (.xo: make hls-xo-<name>), as originally linked
+  dsa-manual)    XO=dsa_indexer/dsa.xo;         CFG=dsa_indexer/indexer_link.cfg;            OUT=dsa_indexer/indexer_kernel.xclbin ;;
+  seer-topk-manual) XO=seerattention/seer-topk.xo; CFG=seerattention/seer_token_budget_link.cfg; OUT=seerattention/indexer_seer_token_budget.xclbin ;;
+  lserve-long)   XO=lserve/lserve-long.xo;      CFG=lserve/lserve_long_link.cfg;             OUT=lserve/indexer_lserve_long_v2.xclbin ;;
+  bm25-manual)   XO=bm25/bm25-manual.xo;        CFG=bm25/bm25_manual_link.cfg;               OUT=bm25/indexer_bm25.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
 # OUT_SUFFIX: name the bitstream next to the current one (e.g. .rsfix), not over it.
