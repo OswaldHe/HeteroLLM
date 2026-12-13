@@ -99,10 +99,22 @@ public:
             std::lock_guard<std::mutex> g(mu_);
             state_.store(1, std::memory_order_release);
         }
+        const auto posted = std::chrono::steady_clock::now();
         cv_.notify_one();
         while (state_.load(std::memory_order_acquire) != 2) cpu_relax();
         state_.store(0, std::memory_order_relaxed);
+        if (verbose()) {  // where a small transfer's time goes: hand-over, the sync itself, hand-back
+            const auto back = std::chrono::steady_clock::now();
+            using us = std::chrono::duration<double, std::micro>;
+            std::fprintf(stderr, "dma %s %zu B: pickup %.1f sync %.1f handback %.1f us\n",
+                         dir_ == XCL_BO_SYNC_BO_TO_DEVICE ? "h2c" : "c2h", n_, us(picked_ - posted).count(),
+                         us(synced_ - picked_).count(), us(back - synced_).count());
+        }
         if (err_) std::rethrow_exception(err_);
+    }
+    static bool verbose() {
+        static const bool v = std::getenv("HETEROLLM_XRT_VERBOSE") != nullptr;
+        return v;
     }
 
 private:
@@ -122,11 +134,13 @@ private:
                 }
                 cpu_relax();
             }
+            picked_ = std::chrono::steady_clock::now();
             try {
                 bo_->sync(dir_, n_, offset_);
             } catch (...) {
                 err_ = std::current_exception();
             }
+            synced_ = std::chrono::steady_clock::now();
             state_.store(2, std::memory_order_release);
         }
     }
@@ -138,6 +152,7 @@ private:
     xclBOSyncDirection dir_ = XCL_BO_SYNC_BO_TO_DEVICE;
     size_t n_ = 0, offset_ = 0;
     std::exception_ptr err_;
+    std::chrono::steady_clock::time_point picked_, synced_;  // written before state_ 2 (release)
 };
 }  // namespace
 

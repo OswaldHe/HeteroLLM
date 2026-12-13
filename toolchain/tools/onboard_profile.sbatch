@@ -34,7 +34,7 @@ declare -A BITS=(
   [HETEROLLM_LSERVE8_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound8.xclbin
   [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
 )
-OUT=$ROOT/toolchain/python/heterollm/profiles/measured
+OUT=${OUT:-$ROOT/toolchain/python/heterollm/profiles/measured}  # OUT=<dir>: write the profiles elsewhere
 set -x
 hostname; date
 /opt/public/util/xrt_device_info 2>/dev/null || xbutil examine 2>/dev/null | head -30

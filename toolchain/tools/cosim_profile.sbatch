@@ -41,7 +41,7 @@ run() {  # workload, pipeline, xo, params, sweep, [plan], [extra args]
     $PY tools/sim_float_models.py "$xo" "$WT/$1.sim.xo" && xo=$WT/$1.sim.xo
   fi
   $PY tools/profile_pipeline.py --pipeline "$2" --param "$4" --devices "dense=emulated,df=tapa,bitstream=$xo" \
-      --plans "$plan" --sweep "$5" --repeat 11 --warmup 1 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
+      --plans "$plan" --sweep "$5" --repeat 11 --warmup 1 --warmup-seconds 0 --memory-repeat 1 --out "${OUTFILE:-$OUT/$1.u55c_cosim.json}" "${@:7}" || echo "FAILED: $1"
 }
 for W in $WORKLOADS; do
   case $W in
