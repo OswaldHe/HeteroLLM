@@ -215,12 +215,11 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
   runs the int16 indexer.
-- **MoE:** the row above has 32 resident experts, more than the FPGA kernel
-  holds (8), so the explorer keeps every stage on the GPU. With 8 resident
-  experts and tokens routed to them, the GPU-FPGA plan (router, top-k and
-  expert FFNs on the FPGA) measured on the board takes 167 µs per step at 1
-  token, 410 µs at 16 and 2360 µs at 128, against 847, 7005 and 53606 µs
-  GPU-only. Both plans' outputs equal the functional definition's.
+- **MoE:** the explorer keeps every stage on the GPU. The router + top-k +
+  expert-FFN kernel streams every selected expert's weights once per token
+  (four lanes, 88 MB each): with 8 resident experts and tokens routed to
+  them, it runs 3.9 ms at 1 token, 21 ms at 16 and 151 ms at 128 on the
+  board, against 0.85, 7.0 and 53.5 ms for the whole step GPU-only.
 
 ## Building FPGA Kernels
 
