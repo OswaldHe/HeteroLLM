@@ -212,13 +212,15 @@ void register_pipeline() {
         auto score = std::make_shared<RouterScoring>();
         auto topk = std::make_shared<GroupedTopK>(d.k, d.groups, static_cast<float>(p.get("route_scale", 2.5)));
         auto ffn = std::make_shared<ExpertFFN>();
-        // indexer = "separate" | "fused" (router + top-k) | "fpga" (router + top-k + FFNs on the U55C)
+        // indexer = "separate" | "fused" (router + top-k) | "fpga_router" (router + top-k on the
+        // U55C, FFNs on the GPU) | "fpga" (router + top-k + FFNs on the U55C)
         const std::string indexer = p.gets("indexer", "separate");
-        if (indexer == "fpga") {
+        if (indexer == "fpga" || indexer == "fpga_router") {
 #ifdef HETEROLLM_WITH_TAPA
+            if (indexer == "fpga_router") return compose_pipe(quant, make_fpga_moe_router(score, topk), ffn);
             return compose_pipe(quant, make_fpga_moe(score, topk, ffn));
 #else
-            throw NotImplementedError("moe: indexer=fpga needs a build with TAPA=1");
+            throw NotImplementedError("moe: indexer=" + indexer + " needs a build with TAPA=1");
 #endif
         }
         if (indexer == "fused") return compose_pipe(quant, fuse(score, topk, "compute_rel+retrieval"), ffn);

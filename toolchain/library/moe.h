@@ -145,6 +145,9 @@ using RouteAndApply = Fused<RouteTopK, ExpertFFN>;
 /// Router + top-k + expert FFNs on the U55C (kernels/moe/moe_kernel.cpp).
 std::shared_ptr<RouteAndApply> make_fpga_moe(std::shared_ptr<RouterScoring> score, std::shared_ptr<GroupedTopK> topk,
                                              std::shared_ptr<ExpertFFN> ffn);
+/// Router + grouped top-k on the U55C (kernels/moe/moe_router.h); the expert FFNs stay on the GPU.
+std::shared_ptr<RouteTopK> make_fpga_moe_router(std::shared_ptr<RouterScoring> score,
+                                                std::shared_ptr<GroupedTopK> topk);
 #endif
 
 void register_pipeline();

@@ -86,4 +86,39 @@ TEST_CASE("hw: the U55C MoE kernel (router + top-k + expert FFNs) matches the fu
     CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
     check_close(field_of<float>(f, "output"), field_of<float>(ref, "output"), 1e-3);
 }
+
+TEST_CASE("hw: the U55C MoE router (router + grouped top-k) matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_MOE_ROUTER_BITSTREAM");
+    runtime::Params p;  // the kernel's 256 experts of hidden 7168; two resident experts keep the FFNs small
+    p.num = {{"resident", 2}};
+    tapa_df::install("u55c", bit ? bit : "");
+    runtime::Params pf = p;
+    pf.str["indexer"] = "fpga_router";
+    auto& e = runtime::Registry::get().at("moe");
+    Pipeline f = e.make(pf);
+    // Two calls of one stage with other tokens and router keys (a partial tile each): a kernel
+    // that stops running after its first call fails the second.
+    for (const auto& [tokens, seed] : {std::pair<int64_t, uint64_t>{5, 3}, {3, 4}}) {
+        CAPTURE(tokens);
+        auto& er = runtime::Registry::get().at("moe");
+        Pipeline ref = er.make(p);
+        er.example_inputs(ref, {{"tokens", tokens}}, seed, p);
+        ref.read_memory();
+        ref.forward();
+        Plan plan = ref.uniform_plan(Location::HOST);
+        plan.stages.erase("compute_rel");
+        plan.stages.erase("retrieval");
+        plan.stages["compute_rel+retrieval"] = Location::DF;
+        e.example_inputs(f, {{"tokens", tokens}}, seed, pf);
+        f.apply_plan(f.insert_transfers(plan));
+        f.read_memory();
+        f.forward();
+        CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+        CHECK(field_of<int32_t>(f, "ret_index") == field_of<int32_t>(ref, "ret_index"));
+        check_close(field_of<float>(f, "ret_index", 1), field_of<float>(ref, "ret_index", 1), 1e-5);
+        check_close(field_of<float>(f, "output"), field_of<float>(ref, "output"), 1e-3);
+    }
+}
 #endif
