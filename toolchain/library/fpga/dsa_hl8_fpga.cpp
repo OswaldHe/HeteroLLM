@@ -17,6 +17,9 @@ namespace dsa_hl8_kernel {
 }
 
 #include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 #include "../dsa.h"
 #include "heterollm/runtime/devices.h"
@@ -128,6 +131,20 @@ private:
             st.run.set_arg(5 + k::D8_KCH, *st.ids);
         }
         ph.mark("setup");
+        if (const char* dump = std::getenv("HETEROLLM_XRT_DUMP")) {  // debugging: the run's inputs
+            auto put = [&](const std::string& name, const void* data, size_t n) {
+                if (FILE* f = std::fopen((std::string(dump) + "/" + name).c_str(), "wb")) {
+                    std::fwrite(data, 1, n, f);
+                    std::fclose(f);
+                }
+            };
+            const int meta[3] = {static_cast<int>(L), static_cast<int>(L_pad), k::D8_KCH};
+            put("meta.bin", meta, sizeof meta);
+            put("q.bin", qp.data(), qb);
+            put("w.bin", W.data(), wb);
+            put("shift.bin", shifts_[b].data(), shifts_[b].size());
+            for (int c = 0; c < k::D8_KCH; ++c) put("key" + std::to_string(c) + ".bin", keys_[b][c].data(), keys_[b][c].size());
+        }
         st.qw->write(qp.data(), qb, 0);
         st.qw->write(W.data(), wb, qb);
         st.qw->sync(XCL_BO_SYNC_BO_TO_DEVICE, qb + wb, 0);
