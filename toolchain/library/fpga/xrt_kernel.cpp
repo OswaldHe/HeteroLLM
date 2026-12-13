@@ -24,6 +24,7 @@ namespace {
 struct Loaded {
     xrt::device device;
     xrt::uuid uuid;
+    xrt::xclbin xclbin;  // the parsed file the device was programmed with
 };
 std::recursive_mutex& mu() {  // the loaded bitstream and its kernels (XrtKernel's constructor re-enters)
     static std::recursive_mutex m;
@@ -62,7 +63,8 @@ Loaded& loaded(const std::string& xclbin) {
                 std::this_thread::sleep_for(std::chrono::seconds(2));
             }
         }
-        l.uuid = l.device.load_xclbin(xclbin);
+        l.xclbin = xrt::xclbin(xclbin);
+        l.uuid = l.device.load_xclbin(l.xclbin);
         cache = std::move(l);
         current() = xclbin;
     }
@@ -151,7 +153,7 @@ void dma_sync(xrt::bo& bo, xclBOSyncDirection dir, size_t n, size_t offset) {
 }
 
 int XrtKernel::bank_index(const std::string& tag) const {
-    for (const auto& m : xrt::xclbin(xclbin_).get_mems())
+    for (const auto& m : mems_)
         if (m.get_tag() == tag && m.get_used()) return static_cast<int>(m.get_index());
     throw std::runtime_error("no memory bank " + tag + " in " + xclbin_);
 }
@@ -161,6 +163,7 @@ XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) 
     device_ = l.device;
     uuid_ = l.uuid;
     xclbin_ = xclbin;
+    mems_ = l.xclbin.get_mems();
     {
         xrt::kernel k(device_, uuid_, kernel_name);
         for (int i = 0; i < 256; ++i) {

@@ -421,6 +421,7 @@ private:
     xrt::device device_;
     xrt::uuid uuid_;
     std::string xclbin_;
+    std::vector<xrt::xclbin::mem> mems_;  // memory banks of the loaded xclbin (bank_index)
     std::optional<xrt::kernel> kernel_;  // XRT-scheduled runs
     std::optional<xrt::ip> ip_;          // direct control
     std::vector<int> groups_;            // memory bank per argument
