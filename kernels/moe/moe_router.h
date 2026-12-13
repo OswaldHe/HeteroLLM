@@ -96,9 +96,11 @@ void mr_read_bias(tapa::async_mmap<mr_fline>& bias_mem, tapa::ostream<mr_fline>&
 // product per (expert, token) over the core's 16 keys; the exact integer sums go out.
 void mr_score(const int N, tapa::istream<mr_line>& x_in, tapa::ostream<mr_line>& x_fwd,
               tapa::istream<mr_line>& key_in, tapa::ostream<mr_acc>& acc_out) {
-    mr_line xb[MR_T][MR_HV];
+    // Two tokens per memory, one on each port of a true dual-port BRAM (half the BRAMs of one
+    // 224-line memory per token: 512-bit lines leave most of a shallow BRAM unused).
+    mr_line xb[MR_T / 2][2 * MR_HV];
 #pragma HLS array_partition variable = xb complete dim = 1
-#pragma HLS bind_storage variable = xb type = RAM_2P impl = BRAM
+#pragma HLS bind_storage variable = xb type = RAM_T2P impl = BRAM
     const int tiles = mr_tiles(N);
     for (int tile = 0; tile < tiles; ++tile) {
         const int left = N - tile * MR_T;
@@ -107,7 +109,7 @@ void mr_score(const int N, tapa::istream<mr_line>& x_in, tapa::ostream<mr_line>&
 #pragma HLS pipeline II = 1
             const mr_line l = x_in.read();
             x_fwd.write(l);
-            xb[t][v] = l;
+            xb[t / 2][(t % 2) * MR_HV + v] = l;
             if (v == MR_HV - 1) {
                 v = 0;
                 ++t;
@@ -122,7 +124,7 @@ void mr_score(const int N, tapa::istream<mr_line>& x_in, tapa::ostream<mr_line>&
             const mr_line w = key_in.read();
             for (int t = 0; t < MR_T; ++t) {
 #pragma HLS unroll
-                const mr_line xv = xb[t][v];
+                const mr_line xv = xb[t / 2][(t % 2) * MR_HV + v];
                 ap_int<38> p = 0;
                 for (int k = 0; k < 32; ++k) {
 #pragma HLS unroll
