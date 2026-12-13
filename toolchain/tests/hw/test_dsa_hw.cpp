@@ -123,7 +123,9 @@ TEST_CASE("hw: the U55C int8 indexer (indexer_hl8) selects exactly the int8 defi
     DeviceGuard guard;
     const char* bit = std::getenv("HETEROLLM_DSA_HL8_BITSTREAM");
     const bool rtl = bit && std::string(bit).size() > 3 && std::string(bit).substr(std::string(bit).size() - 3) == ".xo";
-    runtime::Env env{{"seq_len", rtl ? 2051 : 8191}, {"batch", 1}};  // padding keys, a partial last line
+    // padding keys, a partial last line; HETEROLLM_DSA_TEST_LEN overrides (e.g. the board's length in RTL cosim)
+    const char* len = std::getenv("HETEROLLM_DSA_TEST_LEN");
+    runtime::Env env{{"seq_len", len ? std::atoi(len) : rtl ? 2051 : 8191}, {"batch", 1}};
     auto p = dsa_params("separate");
     p.num["index_heads"] = 64;
     p.str["precision"] = "int8";
