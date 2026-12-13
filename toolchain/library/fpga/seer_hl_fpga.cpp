@@ -119,6 +119,7 @@ protected:
             run_.wait();
             ph.mark("wait");
             ids_.read(ids.data(), k::SV_TOP_K * 4);
+            ph.mark("ids");
         } else {
             std::vector<k::sv_line> qv(k::SV_LINES);
             for (int l = 0; l < k::SV_LINES; ++l)
@@ -131,7 +132,7 @@ protected:
         const size_t kk = std::min(k_, m);
         out.resize({kk});
         std::copy(ids.begin(), ids.begin() + static_cast<long>(kk), out.data(here()));
-        ph.mark("ids+out");
+        ph.mark("out");
     }
 
 private:
@@ -186,9 +187,10 @@ protected:
             ph.mark("start");
             run_.wait();
             ph.mark("wait");
-            ids_.read(ids.data(), 4);
-            const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
-            if (cnt) ids_.read(ids.data() + 1, cnt * 4, 4);
+            // the count and every possible id in one transfer: a small DMA costs its ~15 us latency
+            // whatever its size (16 KB at 4096 blocks), a second one for the ids another 15 us
+            ids_.read(ids.data(), (keys_.n() + 1) * 4);
+            ph.mark("ids");
         } else {
             std::vector<k::sv_line> qv(k::SV_LINES);
             for (int l = 0; l < k::SV_LINES; ++l)
@@ -199,7 +201,7 @@ protected:
         const size_t cnt = std::min<size_t>(static_cast<size_t>(std::max(ids[0], 0)), keys_.n());
         out.resize({cnt});
         std::copy(ids.begin() + 1, ids.begin() + 1 + static_cast<long>(cnt), out.data(here()));
-        ph.mark("ids+out");
+        ph.mark("out");
     }
 
 private:
