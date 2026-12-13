@@ -159,6 +159,12 @@ private:
         ph.mark("run");
         fpga::XrtKernel::download(*st.ids, ids, ib);
         ph.mark("ids");
+        if (const char* dump = std::getenv("HETEROLLM_XRT_DUMP")) {  // and the ids it returned
+            if (FILE* f = std::fopen((std::string(dump) + "/ids.bin").c_str(), "wb")) {
+                std::fwrite(ids, 1, ib, f);
+                std::fclose(f);
+            }
+        }
     }
 
     struct Bos {
