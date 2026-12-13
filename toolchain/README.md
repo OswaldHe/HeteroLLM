@@ -14,9 +14,11 @@ parts:
    scheduler that switches mappings as the input changes, and a unified
    runtime with dense, dataflow (DF) and communication handlers.
 
-**Status:** the framework is complete with emulated devices. DSA has native
-MI210 (HIP) kernels and a TAPA dataflow path to the U55C indexer, validated in
-software simulation. On-board FPGA runs, BM25-RAG and the other kernels follow.
+**Status:** every pipeline runs on an MI210 + U55C node. Every library
+stage has a native HIP kernel. The U55C kernels in the Hardware backends table
+are validated on the board against the functional definitions and profiled
+end to end. The kernels, their bitstreams and the measured performance
+against GPU-only are listed in the top-level `README.md`.
 
 ```text
 toolchain/
@@ -31,15 +33,19 @@ toolchain/
 │   ├── include/heterollm/runtime/strategy.h   dispatch strategy DB + Scheduler
 │   ├── include/heterollm/runtime/registry.h   pipeline registry, Deployment
 │   └── bindings/_C.cpp                        pybind11 core of `import heterollm`
-├── library/          kernel library: dsa, lserve, seer_topk/threshold, bm25_rag, hmt, engram
+├── library/          kernel library: dsa, lserve, seer_topk/threshold, bm25_rag, bm25_rerank, hmt, engram, moe
+│   ├── hip/          native MI210 kernels (dense handler)
+│   └── fpga/         U55C wrappers: TAPA software simulation, RTL co-simulation or XRT (DF handler)
 ├── python/heterollm/
 │   ├── __init__.py   deployment interface: load / read_memory / forward
 │   ├── torch.py      HLModule, the PyTorch wrapper for serving frameworks (Fig. 4)
 │   ├── explorer/     modeling + profiling guided DSE (pure Python)
 │   └── profiles/     device, interconnect and system profiles
-├── tools/            inject_counters.py (code injection), hl_count.cpp (counting driver)
+├── tools/            counting (inject_counters.py, hl_count.cpp), profiling (profile_pipeline.py,
+│                     measure_idle.py, gpu_profile.sh), FPGA flows (fpga_flow, rapidstream_flow,
+│                     cosim_profile, csim_test), on-board runs (onboard_profile, board_diag), report.py
 ├── examples/         custom_mpp.cpp (new MPP in C++), deploy_dsa.py (deployment + strategy)
-└── tests/            cpp/ (doctest) and python/ (pytest)
+└── tests/            cpp/ (doctest), python/ (pytest), hw/ (native kernels vs functional definitions)
 ```
 
 ## Build and test
@@ -127,7 +133,9 @@ name.
 | Pipeline | Stages (Prepare / Relevancy / Retrieval / Apply) | Env keys |
 | --- | --- | --- |
 | `dsa` | int16 RoPE key index / lightning indexer / top-k / sparse latent attention | seq_len, batch |
+| `dsa`, `precision="int8"` | as `dsa`; the indexer scales q and k per vector by a power of two into int8 and sums the heads exactly in fixed point | seq_len, batch |
 | `lserve` | page min-max / max-reduction bound / top-k pages / block-sparse attention | seq_len |
+| `lserve`, `precision="int8"` | as `lserve`; query and page min/max scaled by a power of two into int8, exact int8 bound | seq_len |
 | `lserve`, `variant="maxdot"` | int16 keys / max over the page of the int16 dot / top-k pages / block-sparse attention | seq_len |
 | `seer_topk`, `seer_threshold` | pooled + projected gate keys / gate softmax / top-k or threshold / block-sparse attention | seq_len |
 | `seer_*`, `variant="int"` | int16 gate keys / raw int16 dot (no softmax) / top-k or `score > int_threshold` / block-sparse attention | seq_len |
@@ -244,14 +252,16 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
 
   | Pipeline (`indexer="fpga"`) | Kernel | Fused stages | Design / constraints |
   | --- | --- | --- | --- |
-  | `dsa` (64 index heads) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens |
+  | `dsa`, `precision="int8"` | `dsa_indexer/dsa8_indexer_top` | ComputeRel+Retrieval | 4 key channels, each 4 groups of 16 heads on 256 DSPs (two heads per DSP); one key per cycle; exact 32-lane radix top-2048 on chip; up to 512K tokens |
+  | `dsa` (64 index heads, int16) | `dsa_indexer/dsa_indexer_top` | ComputeRel+Retrieval | 4 key channels × 1024 int16 MACs per cycle; head sum in head order (bit-identical scores); exact radix-select top-2048 on chip; up to 512K tokens (RTL co-simulation; no bitstream) |
   | `dsa` (16 index heads) | `dsa_indexer/indexer_top` (manual) | ComputeRel+Retrieval | width 128, top-k 2048, seq_len ≥ 2048 and a multiple of 16 |
   | `bm25_rag`, `bm25_rerank` | `bm25/bm25_pre_top` (precomputed) or `bm25/indexer_top` (manual) | ComputeRel+Retrieval | precomputed: 16 document channels × 16 lanes, documents grouped by length, per-channel sorted top-64 and a final merge |
+  | `lserve`, `precision="int8"` | `lserve/lserve_bound8_top` | ComputeRel+Retrieval | int8 page min/max resident on chip across calls (up to 1M tokens); a call reloads only the pages from `reload_from` on; per-channel top-64 through a 16 -> 4 -> 1 merge tree |
   | `lserve` | `lserve/lserve_bound_top` (bound) or `lserve/indexer_lserve_long` (maxdot) | ComputeRel+Retrieval | bound: 16 page channels, per-channel sorted top-64 and a final merge (canonical order) |
   | `seer_*`, `variant="int"` | `seerattention/seer_{topk,threshold}_hl_top` | ComputeRel+Retrieval | gate keys resident over 16 channels (only the query moves per call), exact integer scores; top-k: per-channel sorted top-64 and a merge; threshold: ids in ascending order. d_gate 128, top-k ≤ 64 |
   | `seer_*`, `variant="int"`, `fpga_kernel="manual"` | `seerattention/indexer_seer_{token_budget,threshold}` | ComputeRel+Retrieval | manual-deployment kernels; d_gate 128, top-k ≤ 64 |
   | `hmt` | `hmt/hmt_recall_top` | ComputeRel+Retrieval | keys over 4 channels, scores and two-pass softmax on chip, recall over 16 channels; d_key 128, d_model 4096 |
-  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports, heads h and h + 8 share table port h (29 ports; the U55C HBM subsystem takes at most 32), pipelined table gathers; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection |
+  | `engram`, `variant="deepseek"` | `deepseek_engram/engram_fpga_top` | ComputeRel+Retrieval | 4 tokens per weight read, weights over 16 ports, heads h and h + 8 share table port h (29 ports; the U55C HBM subsystem takes at most 32), pipelined table gathers; 16 heads × 64, the kernel's hash moduli (`rows_per_head=0`), [5120 × 1024] projection (RTL co-simulation; no bitstream) |
   | `moe` | `moe/moe_fpga_top` | ComputeRel+Retrieval+ApplyMem | hidden 7168, inter 2048, 256 experts, top-8 in 2 groups, zero dequant shifts; about 34 resident experts per half on the board |
 
   The GPU-FPGA plans of the paper run the fused stage on DF and the other
@@ -265,11 +275,21 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   copy of the .xo in which every float IP instance is a behavioral model with
   the same ports, latency and rounding (cycle counts unchanged), and both
   co-simulation scripts use it (`FLOAT_IP=1` keeps the IP).
-  Kernels that a plain v++ link cannot route on the U55C (the placer crowds
-  one SLR: DSA, Engram) go through `tools/rapidstream_flow.sbatch`, which
-  floorplans the TAPA tasks over the device's 2 x 3 slots with RapidStream
-  (`kernels/rapidstream/`, per-kernel cell assignments in
-  `floorplan_<kernel>.json`) and pipelines the inter-slot streams.
+  Link configs request 300 MHz; the Vitis shell scales the kernel clock to
+  what the implementation closes (`xclbinutil --info` reports it). Kernels
+  that a plain v++ link cannot route on the U55C (the placer crowds one SLR)
+  go through `tools/rapidstream_flow.sbatch`. It floorplans the TAPA tasks
+  over the device's 2 x 3 slots with RapidStream (`kernels/rapidstream/`,
+  optional cell assignments in `floorplan_<kernel>.json`; `SOLUTION=<n>`
+  implements another of its floorplans) and pipelines the inter-slot streams.
+  The flow always applies `tools/rs_fix_global_fsm.py` to the generated .xo:
+  RapidStream's global FSM never drives `global_fsm_ap_done`, and without the
+  fix every run after the first returns at once. For a plain link,
+  `tools/xo_floorplan.py` pipelines the kernel reset per instance, puts relay
+  FIFOs (`tools/hl_relay_fifo.v`) on streams that cross SLRs, and writes soft
+  pblocks (`fpga_flow.sbatch` with `TIMING=1`). `tools/xilinx_env.sh` selects
+  the releases: Vitis HLS 2024.2 through TAPA, Vivado/Vitis 2026.1 for the
+  link.
 - **GPU↔FPGA P2P.** With a deployment bitstream installed, DF buffers up to
   `HETEROLLM_P2P_MAX_MB` (default 4 MB: queries, ids, outputs) are XRT p2p
   buffers in U55C HBM, mapped for the host and registered with the GPU
@@ -281,9 +301,35 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   on the U55C) XRT still maps p2p buffers for the host, but the GPU cannot reach
   them and host access through the BAR is slower than DMA for per-call data
   (256 B: 23 us to write, 31 us to read, against 21 and 16 us by DMA), so data
-  then moves by DMA. `HETEROLLM_P2P=0` disables P2P, `=force` skips the check. Host stores through
-  the mapping are fenced and read back before a kernel starts or a peer reads.
+  then moves by DMA through host memory. `HETEROLLM_P2P=0` disables P2P,
+  `=force` skips the check. Host stores through the mapping are fenced and
+  read back before a kernel starts or a peer reads.
   `tests/hw/test_p2p_hw.cpp` checks both directions and measures bandwidth.
+- **XRT path.** `library/fpga/xrt_kernel.*` programs the device once per
+  bitstream. It drives the compute unit through its control registers
+  (arguments, `ap_start`, polled `ap_done`), because XRT 2.14's scheduler
+  round trip costs ~55 us per call; `HETEROLLM_XRT_DIRECT=0` uses the
+  scheduler.
+  - **Small transfers.** A per-call transfer (at most 1 MB) costs ~14 us of
+    DMA latency regardless of its size, so wrappers move each call's data in as
+    few transfers as possible. These transfers sync on a worker thread that
+    keeps spinning for 20 ms after its last transfer, because a caller that
+    slept through a GPU stage wakes from a deep idle state and each DMA then
+    takes ~21-24 us. `HETEROLLM_XRT_DMA_SPIN_MS` sets the spin time, and
+    `HETEROLLM_XRT_DMA_THREAD=0` syncs in the caller.
+  - **Memory banks.** A buffer that a kernel reads through a port reaching
+    every HBM bank is placed with `XrtKernel::buffer_in_bank` in a bank that
+    no streaming port uses. XRT's default placement can put it in a key
+    reader's bank, where its reads stall behind that reader's traffic.
+  - **Poisoning.** Buffers up to 1 MB are poisoned when allocated (every byte
+    0xff: ids -1, floats NaN). HBM keeps its contents across runs and
+    processes, so a kernel that never writes its output fails its check
+    instead of returning an earlier run's results. `HETEROLLM_XRT_POISON=1`
+    poisons larger buffers too.
+  - **Debugging.** `HETEROLLM_XRT_VERBOSE=1` prints per-call phase times
+    (pack, setup, query, run, ids). `HETEROLLM_XRT_DUMP=<dir>` writes the int8
+    DSA's inputs and returned ids for replay. `HETEROLLM_XRT_DEVICE` selects
+    the device.
 - **Per-call data movement.** A stage declares the input fields it reads
   (`declare_input_fields<T>(mask)`); the runtime copies only those fields to
   the stage's device and the explorer charges only their bytes (HMT sends the
@@ -299,7 +345,17 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   under fixed plans and writes ProfileDB JSON (e.g.
   `python/heterollm/profiles/measured/dsa.mi210.json`); pass it to the
   explorer with `--profiles`. In decode scope, a memory-phase measurement
-  calibrates its own per-token model.
+  calibrates its own per-token model. `--check` compares every sweep point
+  with the functional definitions on the host. A plan with DF stages is also
+  compared with the same plan with those stages on the host, on the same
+  inputs, and that comparison decides the check.
+  `tools/onboard_profile.sbatch` runs the board tests and then the GPU-only
+  and GPU-FPGA profiles of every workload on an MI210 + U55C node:
+  - `ONLY="dsa_int8 hmt"` profiles only those workloads;
+  - `SKIP_TESTS=1` skips the tests;
+  - `TESTS="pattern;..."` runs only some test groups.
+
+  `tools/board_diag.sh` prints the wrappers' phase times.
 - **Measured energy.** `profile_pipeline.py --energy SECONDS` runs each plan
   back to back while `heterollm.power` samples board power:
   - MI210: sysfs hwmon, found through the GPU's PCI address (about 10 ms per sample).
@@ -327,25 +383,26 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
 
 | seq_len | PrepareMem | ComputeRel | Retrieval | ApplyMem |
 | --- | --- | --- | --- | --- |
-| 8K | 96 µs | 139 µs | 57 µs | 63 µs |
-| 32K | 258 µs | 329 µs | 60 µs | 58 µs |
-| 128K | 917 µs | 1152 µs | 95 µs | 62 µs |
-| 512K | 3944 µs | 4434 µs | 232 µs | 63 µs |
+| 8K | 98 µs | 139 µs | 57 µs | 63 µs |
+| 32K | 278 µs | 330 µs | 60 µs | 63 µs |
+| 128K | 992 µs | 1150 µs | 94 µs | 87 µs |
+| 512K | 4244 µs | 4430 µs | 231 µs | 173 µs |
 
 With these profiles, `explore --scope decode` keeps PrepareMem on the GPU and
 recommends implementing ComputeRel and Retrieval (and, by a small modeled
-margin, ApplyMem) on the U55C. This is iteration 2 of Fig. 6. The deployable
-database `strategies/dsa.mi210_u55c.json` stays GPU-only until FPGA kernels
-are profiled on the board.
+margin, ApplyMem) on the U55C. This is iteration 2 of Fig. 6. The U55C kernel
+deployed for it is the int8 indexer (`precision="int8"`). `tools/report.py`
+picks its plans from the board profiles. `strategies/dsa.mi210_u55c.json` holds
+the GPU-only plan of the int16 pipeline.
 
 ## Remaining milestones
 
-- **On-board runs.** All U55Cs were allocated while this was built, so the
-  DF kernels are validated in TAPA software simulation and RTL cosim, and
-  their latencies are estimated by `tools/cosim_profile.sbatch`.
-  `tools/onboard_profile.sbatch` (queued for an MI210 + U55C node) checks P2P
-  first, then every kernel on the board, then end-to-end GPU-only vs GPU-FPGA
-  profiles with measured power; its profiles replace the estimates in the report.
+- **Bitstreams.** The int16 DSA indexer and the DeepSeek Engram kernel pass
+  RTL co-simulation but have no working bitstream yet. The report uses
+  Engram's co-simulation estimate (`tools/cosim_profile.sbatch`).
+- **P2P.** The U55C shell on the cluster has the P2P BAR disabled, so
+  GPU<->FPGA data moves by DMA through host memory. Enabling it takes an
+  administrator and a reboot.
 - **MemAgent.** Its GPU-FPGA mapping needs an LLM decoder on the FPGA, which
   the kernel library does not have yet.
 - **Multi-device DF.** The 2-FPGA MoE deployment runs its two halves one
