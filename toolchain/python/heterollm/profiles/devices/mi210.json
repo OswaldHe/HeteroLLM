@@ -1,0 +1,38 @@
+{
+ "name": "mi210",
+ "kind": "dense",
+ "description": "AMD Instinct MI210 (CDNA2, 104 CUs, 64 GB HBM2e)",
+ "freq_mhz": 1700,
+ "peak_tops": {
+  "f64": 45.3,
+  "f32": 45.3,
+  "f16": 181.0,
+  "bf16": 181.0,
+  "i8": 181.0,
+  "i16": 45.3,
+  "i32": 22.6,
+  "i64": 11.3
+ },
+ "offchip_gbps": 1638,
+ "offchip_gb": 64,
+ "sram_gbps": 22630,
+ "sram_mb": 16.2,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 1,
+  "other": 1
+ },
+ "launch_us": 5,
+ "power_w": {
+  "active": 300,
+  "idle": 44
+ },
+ "source": "AMD MI210 datasheet (matrix peaks; f32 = FP32 matrix; i16/i32/i64 vector, assumed); sram = LDS 104x64KB + L2 8MB, 128 B/clk/CU; idle power measured 44 W"
+}

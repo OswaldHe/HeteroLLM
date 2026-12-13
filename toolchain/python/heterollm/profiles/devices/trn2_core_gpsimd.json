@@ -1,0 +1,33 @@
+{
+ "name": "trn2_core_gpsimd",
+ "kind": "df",
+ "description": "AWS Trainium2 GPSIMD engine (8 general-purpose cores on the shared SBUF)",
+ "freq_mhz": 1400,
+ "peak_tops": {
+  "f32": 0.36,
+  "i32": 0.36,
+  "i64": 0.18
+ },
+ "offchip_gbps": 362,
+ "offchip_gb": 12,
+ "sram_gbps": 1400,
+ "sram_mb": 24,
+ "persistent_onchip": true,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 0.5,
+  "other": 1
+ },
+ "launch_us": 2,
+ "power_w": {
+  "active": 10,
+  "idle": 2
+ },
+ "source": "assumed: 8 cores x 512-bit SIMD (16 fp32 lanes) at 1.4 GHz sharing the NeuronCore SBUF"
+}

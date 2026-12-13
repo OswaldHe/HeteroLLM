@@ -1,0 +1,10 @@
+{
+ "name": "trn2x16_wse3",
+ "description": "16x Trainium2 + Cerebras WSE-3 (modeled)",
+ "dense": "trn2",
+ "df": "wse3",
+ "count": {
+  "dense": 16
+ },
+ "interconnect": "trn2_wse3"
+}

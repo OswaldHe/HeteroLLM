@@ -1,0 +1,39 @@
+{
+ "name": "f2_vu47p",
+ "kind": "df",
+ "description": "AWS F2 FPGA (AMD Virtex UltraScale+ HBM VU47P, 16 GB HBM)",
+ "freq_mhz": 250,
+ "peak_tops": {
+  "f32": 1.5,
+  "f16": 2.26,
+  "bf16": 2.26,
+  "i16": 4.51,
+  "i8": 9.02,
+  "u8": 9.02,
+  "i32": 2.26,
+  "i64": 1.13
+ },
+ "offchip_gbps": 460,
+ "offchip_gb": 16,
+ "sram_gbps": 26000,
+ "sram_mb": 43,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 0.67,
+  "mul": 1,
+  "mac": 1,
+  "div": 3,
+  "exp": 3,
+  "log": 3,
+  "sqrt": 3,
+  "cmp": 0.1,
+  "other": 0.5
+ },
+ "launch_us": 20,
+ "first_launch_us": 2000000,
+ "power_w": {
+  "active": 75,
+  "idle": 20
+ },
+ "source": "AWS F2 docs (16 GB HBM, 460 GB/s); DSP count and on-chip memory assumed equal to U55C (UltraScale+ HBM class) at 250 MHz"
+}

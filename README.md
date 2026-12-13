@@ -1,296 +1,315 @@
 # HeteroLLM
-**WIP: Detail and accurate documentation will come later.**
 
-HeteroLLM is an AI infrastructure research framework for serving LLM memory
-workloads across CPUs, GPUs, and FPGAs. The repository combines a typed C++
-pipeline frontend, schedule-driven deployment interfaces, FPGA/GPU kernel
-implementations, roofline and placement modeling, RAG experiments, and
-FPGA-GPU peer-to-peer communication paths.
+HeteroLLM is a framework for fine-grained disaggregated LLM inference across
+dense, compute-centric units (GPUs, Tensor engines) and dataflow, SRAM-centric
+units (FPGAs, LPUs, GPSIMD engines, wafer-scale engines). It implements the
+three components of the HeteroLLM paper (see [Citation](#citation)):
 
-The core abstraction is a heterogeneous memory-management pipeline:
+1. **Memory Processing Pipeline (MPP) interface.** Disaggregation is
+   expressed as four typed stages. A C++ development interface performs
+   static and dynamic type and location checking, and a Pythonic deployment
+   interface (`hl.load`, `read_memory`, `forward`) plugs pipelines into
+   serving frameworks.
+2. **Modeling- and profiling-guided explorer.** Per-stage roofline models,
+   code-injected performance counting, interconnect models and real-system
+   profiles feed an exhaustive or MILP search over stage and data mappings.
+   The explorer recommends which kernels to implement, when to fuse, and the
+   optimal mapping for each input environment.
+3. **Input- and system-aware runtime.** A dispatch strategy database and a
+   scheduler switch mappings as sequence length or batch size changes, and a
+   unified runtime with dense, dataflow and communication handlers executes
+   them.
 
 ```text
-RetrievedData -> BuildMemory -> Memory
-Memory + Query -> ComputeScore -> Score
-Score -> MemoryRetrieval -> RetrievedIndex
-RetrievedData + RetrievedIndex + TargetData -> ApplyMemory -> TargetData
+Memory -> PrepareMem -> MemoryIndex -> ComputeRel(+InputQuery) -> Score
+       -> Retrieval -> RetIndex | RetMemory -> ApplyMem(+Memory, InputQuery) -> Output
 ```
 
-This maps naturally to LLM systems that need retrieval, sparse attention,
-KV-cache indexing, BM25/RAG lookup, or expert routing, while letting each stage
-run on the best available execution target.
+The framework runs on an AMD MI210 + Xilinx Alveo U55C node. Every pipeline
+has native HIP kernels, and the U55C kernels listed below are wrapped as
+dataflow stages. Every FPGA stage profiled on the board is checked against the
+functional definition running on the host.
 
 ## Project Structure
 
 ```text
 .
-├── toolchain/
-│   ├── frontend/              # HeteroMM C++ APIs, deploy managers, passes, tests
-│   ├── backend/               # Profiling, roofline modeling, assignment analysis
-│   └── rag_test/              # BM25/RAG pipeline and FPGA-backed BM25 loader
-├── kernels/
-│   ├── bm25/                  # BM25 top-k indexer kernels and bitstreams
-│   ├── seerattention/         # SeerAttention indexer variants
-│   ├── lserve/                # LServe indexer variants
-│   ├── moe/                   # DeepSeek-style MoE FPGA/GPU kernels
-│   ├── deepseek_engram/       # Engram GPU-FPGA experiments
-│   └── dsa_indexer_lut/       # LUT-based DSA indexer
-├── p2p_comm/
-│   ├── u55c_rocm_p2p/         # Xilinx U55C + AMD MI210 P2P demos
-│   └── python_api/            # pybind11 P2P API for Python workflows
-├── aws_ec2_ena/               # AWS FPGA preview experiment artifacts
+├── toolchain/                  # the HeteroLLM framework (see toolchain/README.md)
+│   ├── frontend/include/       # C++ development interface: data types, stages, compose_pipe, perf counters
+│   ├── runtime/                # strategy database, scheduler, registry, pybind11 core
+│   ├── library/                # kernel library: dsa, lserve, seer, bm25_rag, hmt, engram, moe
+│   │   ├── hip/                #   MI210 kernels (dense handler)
+│   │   └── fpga/               #   U55C wrappers: TAPA simulation or XRT with an .xclbin (dataflow handler)
+│   ├── python/heterollm/       # `import heterollm as hl`, PyTorch wrapper, explorer, profiles, strategies
+│   ├── tools/                  # counting, profiling, FPGA build flows, on-board runs, results report
+│   ├── tests/                  # cpp/ (doctest), python/ (pytest), hw/ (native kernels vs definitions)
+│   ├── backend/  rag_test/  examples/
+├── kernels/                    # FPGA kernels (TAPA/Vitis HLS) per method, their bitstreams, RapidStream configs
+├── p2p_comm/                   # U55C <-> MI210 P2P demos and pybind11 P2P API
+├── aws_ec2_ena/                # AWS F2 + G6E experiment artifacts
 └── README.md
 ```
 
-## Architecture
+## Quick Start
 
-HeteroLLM is organized as a framework stack rather than a single benchmark.
+```bash
+cd toolchain
+make PYTHON=$(which python)          # needs a C++17 compiler; Python with numpy, pybind11, pytest
+make test PYTHON=$(which python)     # C++ (doctest) + Python (pytest) unit tests
+```
 
-| Layer | Role |
-| --- | --- |
-| Frontend types | C++ data abstractions for memory, query, score, retrieved indices, retrieved data, and target data. |
-| Pipeline steps | `BuildMemory`, `ComputeScore`, `MemoryRetrieval`, and `ApplyMemory` interfaces with CPU/GPU/FPGA dispatch hooks. |
-| Deploy managers | `MemoryManager` orchestrates full pipelines and selects devices from JSON schedules. |
-| Passes | Source-level Python dispatch pass detects `PY_FUNC` annotations and emits Python pipeline wrappers. |
-| Backend modeling | Roofline analysis, design-space profiling, kernel/data placement, and PCIe transfer modeling. |
-| Kernels | TAPA/Vitis HLS FPGA kernels, HIP/Torch GPU kernels, and prebuilt `.xclbin` artifacts for selected flows. |
-| Communication | XRT + ROCm P2P buffer management for FPGA HBM to GPU memory paths. |
+Without accelerators, every device is emulated and each stage runs its
+functional definition. On the VAST cluster, build and test on a compute node
+(`srun -c8 --mem=16G --pty bash`), not on the head node.
 
-## Main Capabilities
+**Deploy a pipeline:**
 
-- Typed C++ memory pipeline for heterogeneous LLM serving.
-- Static or schedule-driven CPU/GPU/FPGA dispatch per pipeline stage.
-- Built-in examples for paged KV indexing, inner product scoring, top-k and
-  threshold retrieval, block-sparse attention, BM25 retrieval, and RAG prompt
-  application.
-- FPGA kernels for BM25, SeerAttention, LServe, MoE, and Engram-style
-  GPU-FPGA execution.
-- Python generation pass that bridges C++ step definitions to Python runtime
-  pipelines.
-- Roofline and placement models for choosing kernel/device assignments.
-- ROCm/XRT peer-to-peer demos and pybind11 APIs for FPGA-GPU transfers.
+```python
+import heterollm as hl
+m = hl.load("dsa", top_k=2048)                # follows the strategy database for this system
+m.read_memory(c_kv)                            # latent KV cache [B, L, d_latent]
+out = m.forward((q_index, w_index, q_attn))    # int16 index query, head weights, attention query
+```
+
+**Develop a pipeline:** derive data types and stages, then compose and place them.
+
+```cpp
+struct Keys : heterollm::MemoryIndex<int16_t> {};
+struct Scorer : heterollm::ComputeRel<Keys, MyQuery, MyScore> {
+    void run_ref_kernel(const Keys& k, const MyQuery& q, MyScore& s) override { /* functional definition */ }
+    void run_df_kernel(const Keys& k, const MyQuery& q, MyScore& s) override { /* FPGA/LPU kernel */ }
+};
+auto pipe = heterollm::compose_pipe(prep, scorer, topk, apply);   // static type checking
+pipe.apply_plan(plan);                                             // location checking
+```
+
+**Explore mappings:**
+
+```bash
+export PYTHONPATH=toolchain/python HETEROLLM_HL_COUNT=toolchain/build/hl_count
+python -m heterollm.explorer explore  --pipeline dsa --system mi210_u55c --env seq_len=65536 --scope decode
+python -m heterollm.explorer strategy --pipeline dsa --system mi210_u55c --sweep seq_len=4096:1048576:x2 --scope decode
+python -m heterollm.explorer project  --pipeline dsa --systems rubin_groq3x8,trn2x16_wse3 --sweep seq_len=262144,524288,1048576
+```
+
+See `toolchain/README.md` for the full development, deployment, explorer and
+runtime documentation.
+
+## Running on the MI210 + U55C
+
+Allocate both devices in one job, then build with the HIP and TAPA backends:
+
+```bash
+srun -p xrtb --gpus=mi210:1,u55c:1 -c8 --mem=48G --pty bash
+cd toolchain
+make HIP=1 TAPA=1 PYTHON=$(which python)          # objects in build-hip-tapa/
+```
+
+**Check a kernel on the board** against its functional definition. Each FPGA
+test takes its bitstream from an environment variable (table below); without
+one, it runs the kernel in TAPA software simulation instead.
+
+```bash
+HETEROLLM_DSA_HL8_BITSTREAM=$PWD/../kernels/dsa_indexer/dsa_hl8.xclbin \
+    ./build-hip-tapa/heterollm_tests -tc="hw: the U55C int8 indexer*"
+./build-hip-tapa/heterollm_tests -tc="hw: native HIP*"    # GPU kernels
+```
+
+**Run a pipeline on the GPU and the FPGA** with the profiler. It measures
+latency and board power, and with `--check` it compares every output with the
+host's. From Python, `hl.load(..., devices={"dense": "hip", "df": "tapa",
+"bitstream": ...})` installs the same devices.
+
+```bash
+python tools/profile_pipeline.py --pipeline dsa \
+    --param "d_latent=512,d_index=128,index_heads=64,heads=16,top_k=2048,precision=int8,indexer=fpga" \
+    --devices dense=hip,df=tapa,bitstream=$PWD/../kernels/dsa_indexer/dsa_hl8.xclbin \
+    --plans "map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense" \
+    --sweep seq_len=8192,32768 --env batch=1 --energy 5 --check --out dsa_int8.json
+```
+
+**Profile every workload and report the results.** These two steps produce
+the performance table below:
+
+```bash
+sbatch toolchain/tools/onboard_profile.sbatch       # from the repo root: hw tests, then GPU-only and GPU-FPGA profiles
+cd toolchain && PYTHONPATH=python HETEROLLM_HL_COUNT=build/hl_count python tools/report.py
+```
+
+- `onboard_profile.sbatch` writes `python/heterollm/profiles/measured/<workload>.mi210_u55c.json`.
+  `ONLY="dsa_int8 hmt"` limits it to some workloads, and `SKIP_TESTS=1` skips the hardware tests.
+- `report.py` runs the explorer on those profiles. For each input size it
+  prints the mapping it deploys, the latency and energy, and the speedup and
+  energy reduction over GPU-only.
+
+## FPGA Kernels and Bitstreams
+
+Each kernel is a fused ComputeRel+Retrieval stage, except MoE's. Pass
+`indexer="fpga"` with the parameters in the first column, and give the
+bitstream through `devices={"df": "tapa", "bitstream": ...}` (or the test
+variable). Clocks are the kernel clocks the bitstreams closed at. Paths are
+under `kernels/`.
+
+| Pipeline parameters | Kernel | Bitstream | Clock | Test variable `HETEROLLM_..._BITSTREAM` |
+| --- | --- | --- | --- | --- |
+| `dsa`, `precision="int8"` | `dsa8_indexer_top`: int8 lightning indexer, 4 key channels, exact top-2048 | `dsa_indexer/dsa_hl8.xclbin` | 230 MHz | `DSA_HL8` |
+| `dsa`, `index_heads=16` (manual) | `indexer_top` | `dsa_indexer/indexer_kernel.xclbin` | 300 MHz | (`HETEROLLM_BITSTREAM`) |
+| `lserve`, `precision="int8"` | `lserve_bound8_top`: int8 page bound, pages resident on chip | `lserve/lserve_bound8.xclbin` | 222 MHz | `LSERVE8` |
+| `lserve` | `lserve_bound_top`: page bound over 16 channels | `lserve/lserve_bound_top.xclbin` | 268 MHz | `LSERVE` |
+| `lserve`, `variant="maxdot"` (manual) | `indexer_top` | `lserve/indexer_lserve_long_v2.xclbin` | 277 MHz | `LSERVE_LONG` |
+| `seer_topk`, `variant="int"` | `seer_topk_hl_top` | `seerattention/seer_topk_hl.xclbin` | 284 MHz | `SEER_TOPK_HL` |
+| `seer_threshold`, `variant="int"` | `seer_threshold_hl_top` | `seerattention/seer_threshold_hl.xclbin` | 300 MHz | `SEER_THRESHOLD_HL` |
+| `seer_topk`, `variant="int"`, `fpga_kernel="manual"` | `indexer_top` | `seerattention/indexer_seer_token_budget.xclbin` | 233 MHz | `SEER_TOPK` |
+| `bm25_rag`, `bm25_rerank` | `bm25_pre_top`: precomputed TF-IDF, 16 document channels | `bm25/bm25_pre_top.xclbin` | 266 MHz | `BM25` |
+| `bm25_rag`, `variant="manual"` | `indexer_top` | `bm25/indexer_bm25.xclbin` | 267 MHz | `BM25_MANUAL` |
+| `hmt` | `hmt_recall_top`: cross-attention + soft recall | `hmt/hmt.xclbin` | 155 MHz | `HMT` |
+| `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | | `ENGRAM` |
+| `moe` | `moe_fpga_top`: router + top-k + expert FFNs (fused 3 stages) | `moe/moe_v1.xclbin` | 300 MHz | `MOE` |
+
+"Manual" rows are the manual GPU-FPGA deployments the paper compares against.
+On the board, the manual BM25 and Seer top-k kernels match their definitions
+only at the smallest size (100K documents, 16K tokens). The manual
+LServe-long kernel returns wrong ids.
+
+## Performance Compared to GPU-only
+
+Results on one MI210 + U55C node (`tools/report.py`), for one decode step at
+batch 1. HeteroLLM is the mapping the explorer deploys; GPU-only runs every
+stage on the MI210. Stage latencies are measured on their devices, and
+energy includes both boards' measured power. Two rows come from elsewhere:
+- **SeerAttention-R** rows are the HeteroLLM paper's results (Figs. 8 and 9).
+- **Engram**'s FPGA stage time is its RTL co-simulation estimate
+  (`tools/cosim_profile.sbatch`).
+
+| Workload | Input size | GPU-only | HeteroLLM | Speedup | Energy reduction |
+| --- | --- | --- | --- | --- | --- |
+| DSA (int8 indexer on the FPGA) | 8K tokens | 264 µs | 234 µs | 1.13x | 1.83x |
+| | 32K | 458 µs | 350 µs | 1.31x | 2.29x |
+| | 128K | 1335 µs | 852 µs | 1.57x | 2.95x |
+| | 512K | 4838 µs | 2861 µs | 1.69x | 3.31x |
+| LServe (int8 page bound on the FPGA) | 16K tokens | 672 µs | 671 µs | 1.00x | 0.97x |
+| | 64K | 683 µs | 664 µs | 1.03x | 1.00x |
+| | 256K | 706 µs | 674 µs | 1.05x | 1.02x |
+| | 1M | 763 µs | 698 µs | 1.09x | 1.05x |
+| BM25-RAG | 100K documents | 432 µs | 236 µs | 1.82x | 3.26x |
+| | 1M | 4081 µs | 1239 µs | 3.29x | 7.18x |
+| | 4M | 16507 µs | 4473 µs | 3.69x | 8.43x |
+| 2-stage RAG (BM25 + reranker) | 100K documents | 1039 µs | 828 µs | 1.25x | 1.37x |
+| | 1M | 4724 µs | 1845 µs | 2.56x | 3.36x |
+| HMT | 1K memories | 684 µs | 350 µs | 1.95x | 2.34x |
+| | 8K | 4870 µs | 1184 µs | 4.11x | 4.94x |
+| | 64K | 37993 µs | 7863 µs | 4.83x | 5.81x |
+| SeerAttention-R top-k | 16K tokens | | | 1.05x | 1.10x |
+| | 64K | | | 1.07x | 1.10x |
+| | 256K | | | 1.05x | 1.12x |
+| | 1M | | | 1.15x | 1.21x |
+| SeerAttention-R threshold | 16K tokens | | | 1.06x | 1.11x |
+| | 64K | | | 1.09x | 1.11x |
+| | 256K | | | 1.12x | 1.13x |
+| | 1M | | | 1.22x | 1.28x |
+| Engram (DeepSeek) | 16 tokens | 314 µs | 314 µs (GPU-only) | 1.00x | 1.00x |
+| | 128 | 1992 µs | 1466 µs | 1.36x | 3.22x |
+| | 1024 | 15453 µs | 10016 µs | 1.54x | 3.73x |
+| MoE | 1-512 tokens | | GPU-only | 1.00x | 1.00x |
+
+- **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
+  and returns exactly the ids of the int8 definition. The GPU-only baseline
+  runs the int16 indexer.
+- **MoE:** the explorer keeps it on the GPU; its FPGA kernel is correct on the
+  board but not faster here.
+
+## Building FPGA Kernels
+
+Board-free flows run as batch jobs from the repo root:
+
+```bash
+sbatch --export=ALL,KERNEL=bm25-pre  toolchain/tools/fpga_flow.sbatch        # TAPA HLS -> RTL cosim -> v++ link
+sbatch --export=ALL,KERNEL=lserve8   toolchain/tools/rapidstream_flow.sbatch # RapidStream floorplan + implementation
+sbatch --export=ALL,TC="hw: the U55C MoE*" toolchain/tools/csim_test.sbatch  # long TAPA software-simulation tests
+```
+
+- **Clock.** Link configs request 300 MHz. The Vitis shell scales the kernel
+  clock down to what the implementation closes; `xclbinutil --info` reports
+  it.
+- **RapidStream.** Kernels that a plain link cannot route (one SLR crowded)
+  go through `rapidstream_flow.sbatch`. It partitions the TAPA tasks over the
+  U55C's 2 x 3 slots and pipelines the streams between slots; the configs are
+  in `kernels/rapidstream/`. The flow also applies `tools/rs_fix_global_fsm.py`
+  to the generated .xo, which drives the global FSM's `ap_done`. Without it,
+  every run after the first returns immediately.
+- **Toolchain.** `tools/xilinx_env.sh` selects the Xilinx releases:
+  - Vitis HLS 2024.2 (through TAPA) for HLS and co-simulation;
+  - Vivado/Vitis 2026.1 for the link and implementation.
+
+Synthesis and implementation take hours.
+
+## GPU-FPGA P2P
+
+With the card's P2P BAR enabled (sysfs `p2p_enable`), per-call DF buffers are
+XRT p2p buffers registered with the GPU, so GPU↔FPGA transfers are single
+DMAs. When the shell has P2P disabled, the runtime moves the same data by DMA
+through host memory. `HETEROLLM_P2P=0|force` overrides the check. Either way,
+`hw: GPU<->FPGA P2P*` checks both directions and measures bandwidth.
+
+`p2p_comm/u55c_rocm_p2p` holds standalone demos:
+- FPGA-to-GPU reads and GPU-to-FPGA writes;
+- SpMV over FPGA-produced BM25 indices;
+- FPGA-side verification of GPU-written data.
+
+`p2p_comm/python_api` exposes the same operations to Python as
+`heteromem_p2p`. Find the card's PCI address with
+`/opt/public/util/xrt_device_info` or `xbutil examine`, then:
+
+```bash
+cd p2p_comm/u55c_rocm_p2p && source env.sh && make simple
+./p2p_simple --fpga <bdf> --gpu 0 --size 64
+```
 
 ## Hardware And Software Requirements
 
-The software-only frontend tests need only a C++17 compiler and `make`.
+The framework itself needs only a C++17 compiler, GNU make and Python with
+`numpy`, `pybind11` and `pytest`; devices are emulated by default. The
+heterogeneous hardware stack targets:
 
-The full heterogeneous stack is built around:
+- Xilinx Alveo U55C with platform `xilinx_u55c_gen3x16_xdma_3_202210_1`, plus
+  XRT, Vitis/Vitis HLS, TAPA and RapidStream
+- AMD ROCm/HIP on MI210-class GPUs
+- AWS F2 + G6E instances and AWS Trainium (NKI) for the other integration
+  levels
 
-- Xilinx Alveo U55C with platform `xilinx_u55c_gen3x16_xdma_3_202210_1`
-- XRT, Vitis/Vitis HLS, and TAPA
-- AMD ROCm/HIP, tested in the repo against MI210-style systems
-- Python 3 with packages such as `numpy`, `pybind11`, `bm25s`, `datasets`,
-  `transformers`, `torch`, `vllm`, and `pyxrt` depending on the workflow
-
-Some Makefiles assume local install paths such as `/opt/xilinx/xrt`,
-`/opt/xilinx/Vitis/2024.2`, `/opt/rocm`, or a RapidStream/TAPA environment.
-Adjust the corresponding environment variables before building on a different
-machine.
-
-## Quick Starts
-
-### 1. Frontend Software Tests
-
-Use this path when developing the HeteroMM C++ pipeline API without FPGA/GPU
-hardware:
-
-```bash
-cd toolchain/frontend/dev/unittest
-make test
-```
-
-This builds and runs doctest-based checks for inner product scoring, top-k
-retrieval, threshold retrieval, paged KV index building, and block-sparse
-attention.
-
-### 2. Build A C++ Pipeline Step
-
-```cpp
-#include "dev/dev.h"
-
-using namespace heteromm;
-
-int main() {
-    std::vector<std::vector<float>> mem_data = {{1.0f, 2.0f}, {3.0f, 4.0f}};
-    data_type::FlatIndexMemory<float> memory(mem_data);
-
-    std::vector<float> query_data = {1.0f, 1.0f};
-    data_type::VectorQuery<float> query(query_data);
-
-    data_type::VectorScore<float> score({});
-    step::InnerProductCompute compute;
-    compute.set_current_kernel(step::KernelType::CPU);
-    compute.execute(memory, query, score);
-
-    data_type::TopKIndex indices({});
-    step::TopKRetrieval retrieval(1);
-    retrieval.execute(score, indices);
-}
-```
-
-### 3. Run The RAG Prototype
-
-```bash
-cd toolchain/rag_test
-pip install -r requirements.txt
-python rag_pipeline.py --mode simple --question "What is machine learning?"
-```
-
-The RAG path uses BM25S for retrieval and HuggingFace/vLLM for generation. With
-XRT/PyXRT and a compatible bitstream, the BM25 stage can be backed by FPGA
-execution.
-
-### 4. Compile And Run BM25 Loader Tests
-
-```bash
-cd toolchain/rag_test
-make
-make csim
-```
-
-For FPGA execution:
-
-```bash
-make run_xrt
-```
-
-The hardware path expects a BM25 `.xclbin` and exported BM25 data under
-`toolchain/rag_test/export`.
-
-### 5. Try FPGA-GPU P2P Transfer
-
-```bash
-cd p2p_comm/u55c_rocm_p2p
-source env.sh
-make simple
-./p2p_simple --fpga 81:00.1 --gpu 0 --size 64
-```
-
-This path creates XRT P2P buffers on the FPGA and registers them with ROCm so
-GPU kernels can read from or write to FPGA HBM over PCIe.
-
-### 6. Install The Python P2P API
-
-```bash
-cd p2p_comm/python_api
-pip install -e .
-python examples/basic_transfer.py --fpga-bdf 81:00.1
-```
-
-The package exposes `FPGADevice`, `GPUDevice`, and P2P buffer operations through
-the `heteromem_p2p` module.
-
-## Schedule-Driven Deployment
-
-`toolchain/frontend/deploy/memory_manager.h` provides a reusable
-`MemoryManager` template with three public entry points:
-
-- `build_memory(...)`: build an index or memory structure from raw retrieved data.
-- `manage_memory_and_apply(...)`: run query, retrieval, and apply stages against existing memory.
-- `build_and_apply_memory(...)`: run the full pipeline.
-
-Schedules are JSON rules mapping problem sizes to device choices. Example:
-
-```json
-{
-  "manage_memory_and_apply": [
-    {
-      "retrieved_data": 4096,
-      "memory": 4096,
-      "query": 1,
-      "output": 1,
-      "config": ["fpga", "fpga", "gpu"]
-    }
-  ]
-}
-```
-
-The checked-in example lives at `toolchain/frontend/deploy/schedule.json`.
-
-## Python Dispatch Pass
-
-The frontend includes a source-level pass that detects annotations such as:
-
-```cpp
-PY_FUNC("launch_bm25.fpga_retriver_launch")
-void FusedBM25Retrieval::run_fpga_kernel(...);
-```
-
-It can generate Python pipeline wrappers that call native Python functions for
-annotated steps and pybind11-exported C++ modules for unannotated steps.
-
-```bash
-cd toolchain/frontend/dev/passes
-make
-```
-
-Generated output is written under `toolchain/frontend/dev/passes/generated/`.
-
-## Modeling And Profiling
-
-Backend tools estimate and explore heterogeneous execution plans:
-
-```bash
-cd toolchain/backend/modeling
-python roofline_analyzer.py --profile-target profile_innerproduct --json
-python optimal_assignment.py
-```
-
-Relevant inputs are stored in:
-
-- `toolchain/backend/modeling/fpga_config/`
-- `toolchain/backend/modeling/kernel_profile_results/`
-- `toolchain/backend/modeling/pcie_config/`
-- `toolchain/backend/profiling/design_space.json`
-
-## Kernel Families
-
-| Directory | Description |
-| --- | --- |
-| `kernels/bm25` | FPGA BM25 top-k indexer and testbench artifacts. |
-| `kernels/seerattention` | SeerAttention threshold and token-budget indexers. |
-| `kernels/lserve` | LServe indexer variants, including long-context versions. |
-| `kernels/moe` | DeepSeek-style MoE FPGA kernels, int8 decode variants, and TileLang GPU experiments. |
-| `kernels/deepseek_engram` | Engram-style GPU-FPGA heterogeneous execution and DeepSeek V3 benchmarks. |
-| `kernels/dsa_indexer_lut` | LUT-based DSA indexer implementation. |
-
-Most FPGA kernel directories use TAPA/Vitis build targets such as `csim`,
-`hls`, or `xclbin`. Hardware synthesis targets can take hours.
-
-## P2P Communication
-
-`p2p_comm/u55c_rocm_p2p` demonstrates:
-
-- FPGA-to-GPU reads from FPGA HBM.
-- GPU-to-FPGA writes into FPGA P2P buffers.
-- SpMV demos that consume FPGA-produced BM25 indices on the GPU.
-- FPGA-side verification kernels for GPU-written data.
-
-Typical system checks:
-
-```bash
-xbutil examine -d 81:00.1 --report platform
-rocm-smi --showbus
-lspci | grep -i xilinx
-```
-
-If true P2P registration fails, the demo can fall back to host-staged mapped
-memory, which remains functional but has lower bandwidth.
-
-## Development Notes
-
-- Keep software-only changes covered by `toolchain/frontend/dev/unittest`.
-- Keep hardware changes paired with C-simulation before running long synthesis jobs.
-- Do not assume default tool paths are portable; most Makefiles expose
-  `XILINX_XRT`, `XILINX_VITIS`, `ROCM_PATH`, or related variables.
-- Several `.xclbin` files are checked in as experiment artifacts; rebuilding
-  them requires the matching platform and toolchain versions.
-- The top-level license for this repository is not specified yet.
+Several Makefiles under `kernels/` and `p2p_comm/` assume install paths such as
+`/opt/xilinx/xrt`, `/opt/rocm` or a TAPA environment. Adjust the corresponding
+variables (`XILINX_XRT`, `XILINX_VITIS`, `ROCM_PATH`, ...) for other machines.
 
 ## More Documentation
 
-- `toolchain/frontend/README.md`: HeteroMM frontend API details.
-- `toolchain/frontend/dev/passes/README.md`: Python dispatch pass design.
+- `toolchain/README.md`: development interface, deployment interface, explorer, runtime and hardware backends.
 - `toolchain/rag_test/README.md`: BM25/RAG experiment usage.
 - `p2p_comm/u55c_rocm_p2p/README.md`: FPGA-GPU P2P setup and troubleshooting.
 - `p2p_comm/python_api/README.md`: pybind11 P2P API usage.
+
+## Citation
+
+If you use HeteroLLM, please cite:
+
+```bibtex
+@misc{he2026heterollmefficientdeploymentframework,
+      title={HeteroLLM: Efficient Deployment Framework for Fine-grained Disaggregated LLM Inference},
+      author={Zifan He and Rui Ma and Yang Wang and David Sun and Jason Cong},
+      year={2026},
+      eprint={2612.15731},
+      archivePrefix={arXiv},
+      primaryClass={cs.DC},
+      url={https://arxiv.org/abs/2612.15731}
+}
+
+@misc{he2026understandacceleratememoryprocessing,
+      title={Understand and Accelerate Memory Processing Pipeline for Large Language Model Inference},
+      author={Zifan He and Rui Ma and Yizhou Sun and Jason Cong},
+      year={2026},
+      eprint={2603.29002},
+      archivePrefix={arXiv},
+      primaryClass={cs.DC},
+      url={https://arxiv.org/abs/2603.29002}
+}
+```

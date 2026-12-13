@@ -1,0 +1,27 @@
+{
+ "pipeline": "engram",
+ "system": "emulated+u55c",
+ "params": {
+  "variant": "deepseek",
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "tokens": 4
+   },
+   "seconds": 0.00014114399994277953
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "tokens": 8
+   },
+   "seconds": 0.00016198200015258787
+  }
+ ],
+ "energy": []
+}

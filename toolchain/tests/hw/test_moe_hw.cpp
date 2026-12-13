@@ -1,0 +1,89 @@
+// Native MoE kernels against the functional definition: HIP kernels (HIP=1)
+// and the U55C kernel through TAPA (TAPA=1; csim unless HETEROLLM_MOE_BITSTREAM).
+#include <cmath>
+#include <cstdlib>
+
+#include "doctest.h"
+#include "heterollm/runtime/devices.h"
+#include "moe.h"
+
+using namespace heterollm;
+using namespace heterollm::lib;
+
+namespace {
+
+struct DeviceGuard {
+    ~DeviceGuard() { UnifiedRuntime::get().reset(); }
+};
+
+Pipeline run(const runtime::Params& p, size_t tokens, const Plan* plan) {
+    auto& e = runtime::Registry::get().at("moe");
+    Pipeline pipe = e.make(p);
+    e.example_inputs(pipe, {{"tokens", static_cast<int64_t>(tokens)}}, 3, p);
+    if (plan) pipe.apply_plan(pipe.insert_transfers(*plan));
+    pipe.read_memory();
+    pipe.forward();
+    return pipe;
+}
+
+template <typename T> std::vector<T> field_of(Pipeline& p, const std::string& slot, size_t f = 0) {
+    std::vector<T> v(p.data(slot).field(f).numel());
+    p.data(slot).read_field_to_host(f, v.data());
+    return v;
+}
+
+/// max |a - b| <= rel * max |b|
+void check_close(const std::vector<float>& a, const std::vector<float>& b, double rel) {
+    REQUIRE(a.size() == b.size());
+    double err = 0, mag = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        err = std::max(err, std::fabs(double(a[i]) - b[i]));
+        mag = std::max(mag, std::fabs(double(b[i])));
+    }
+    CAPTURE(err);
+    CAPTURE(mag);
+    CHECK(mag > 0);
+    CHECK(err <= rel * mag);
+}
+
+}  // namespace
+
+TEST_CASE("hw: HIP kernels of the MoE pipeline match the functional definition") {
+    if (!hip::available()) {
+        MESSAGE("no HIP GPU visible: skipped");
+        return;
+    }
+    runtime::register_library();
+    DeviceGuard guard;
+    runtime::Params p;
+    p.num = {{"hidden", 1024}, {"inter", 512}, {"experts", 64}, {"resident", 48}};
+    Pipeline ref = run(p, 16, nullptr);
+    hip::install(0);
+    Plan dense = ref.uniform_plan(Location::DENSE);
+    Pipeline g = run(p, 16, &dense);
+    for (auto& s : g.stages()) CHECK(s->impl(Location::DENSE) == KernelImpl::NATIVE);
+    CHECK(field_of<int16_t>(g, "memory_index") == field_of<int16_t>(ref, "memory_index"));  // router table
+    check_close(field_of<float>(g, "score"), field_of<float>(ref, "score"), 1e-6);
+    CHECK(field_of<int32_t>(g, "ret_index") == field_of<int32_t>(ref, "ret_index"));
+    check_close(field_of<float>(g, "ret_index", 1), field_of<float>(ref, "ret_index", 1), 1e-5);
+    check_close(field_of<float>(g, "output"), field_of<float>(ref, "output"), 1e-3);
+}
+
+#ifdef HETEROLLM_WITH_TAPA
+TEST_CASE("hw: the U55C MoE kernel (router + top-k + expert FFNs) matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_MOE_BITSTREAM");
+    runtime::Params p;  // the kernel's configuration; experts 0..3 resident and routed to (its testbench)
+    p.num = {{"resident", 4}, {"route_to_resident", 1}};
+    Pipeline ref = run(p, 2, nullptr);
+    tapa_df::install("u55c", bit ? bit : "");
+    p.str["indexer"] = "fpga";
+    Plan plan = ref.uniform_plan(Location::HOST);
+    for (const char* s : {"compute_rel", "retrieval", "apply_mem"}) plan.stages.erase(s);
+    plan.stages["compute_rel+retrieval+apply_mem"] = Location::DF;
+    Pipeline f = run(p, 2, &plan);
+    CHECK(f.stages()[1]->impl(Location::DF) == KernelImpl::NATIVE);
+    check_close(field_of<float>(f, "output"), field_of<float>(ref, "output"), 1e-3);
+}
+#endif

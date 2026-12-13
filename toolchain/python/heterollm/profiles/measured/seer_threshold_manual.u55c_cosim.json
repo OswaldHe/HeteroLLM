@@ -1,0 +1,40 @@
+{
+ "pipeline": "seer_threshold",
+ "system": "emulated+u55c",
+ "params": {
+  "head_dim": 128,
+  "d_gate": 128,
+  "block_size": 64,
+  "variant": "int",
+  "int_threshold": 2000,
+  "fpga_kernel": "manual",
+  "indexer": "fpga"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 16384
+   },
+   "seconds": 5.364799999761581e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 65536
+   },
+   "seconds": 5.350799999701976e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "seq_len": 262144
+   },
+   "seconds": 6.744599999463558e-05
+  }
+ ],
+ "energy": []
+}

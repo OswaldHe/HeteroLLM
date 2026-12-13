@@ -1,0 +1,8 @@
+{
+ "name": "mi210_u55c",
+ "description": "PCIe-connected AMD MI210 GPU + Alveo U55C FPGA (P2P), EPYC host",
+ "dense": "mi210",
+ "df": "u55c",
+ "host": "epyc_7v13",
+ "interconnect": "pcie4_p2p_mi210_u55c"
+}

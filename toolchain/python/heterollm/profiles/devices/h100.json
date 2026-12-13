@@ -1,0 +1,39 @@
+{
+ "name": "h100",
+ "kind": "dense",
+ "description": "NVIDIA H100 SXM (80 GB HBM3)",
+ "freq_mhz": 1830,
+ "peak_tops": {
+  "f64": 67.0,
+  "f32": 67.0,
+  "f16": 989.0,
+  "bf16": 989.0,
+  "f8": 1979.0,
+  "i8": 1979.0,
+  "i16": 67.0,
+  "i32": 33.5,
+  "i64": 16.7
+ },
+ "offchip_gbps": 3350,
+ "offchip_gb": 80,
+ "sram_gbps": 33000,
+ "sram_mb": 80,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 1,
+  "other": 1
+ },
+ "launch_us": 4,
+ "power_w": {
+  "active": 700,
+  "idle": 70
+ },
+ "source": "NVIDIA H100 SXM datasheet (dense peaks); sram = L2 50 MB + 132 x 228 KB; integer peaks and idle power assumed"
+}

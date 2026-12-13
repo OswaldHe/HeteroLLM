@@ -1,0 +1,265 @@
+/**
+ * @file moe.cpp
+ * @brief MoE functional definitions (the float operations, in order, of the
+ *        U55C kernel's reference model) and registration.
+ */
+#include "moe.h"
+
+#include <cmath>
+
+namespace heterollm {
+namespace lib {
+namespace moe {
+
+namespace {
+float ref_sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
+float ref_global_scale(const float* v, size_t n) {
+    float mx = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        mx = std::max(mx, std::fabs(v[i]));
+    }
+    return mx > 0.0f ? mx / 32767.0f : 1.0f;
+}
+
+/// Resident slot of every global expert id (-1 when not resident).
+std::vector<int32_t> resident_slots(const ExpertBank& b, const int32_t* ids) {
+    std::vector<int32_t> slot(b.experts(), -1);
+    for (size_t r = 0; r < b.resident(); ++r) {
+        slot.at(static_cast<size_t>(ids[r])) = static_cast<int32_t>(r);
+    }
+    return slot;
+}
+}  // namespace
+
+int16_t quantize_global(float v, float inv_scale) {  // not counted: cast + clamp
+    long q = std::lrintf(v * inv_scale);
+    return static_cast<int16_t>(std::min(32767L, std::max(-32768L, q)));
+}
+
+void RouterQuantizer::run_ref_kernel(const ExpertBank& b, RouterTable& r) {
+    const size_t E = b.experts(), H = b.hidden();
+    const float* g = b.field_data<float>(4, here());
+    const float scale = ref_global_scale(g, E * H), inv = 1.0f / scale;
+    r.resize({E, H});
+    int16_t* out = r.data(here());
+    for (size_t i = 0; i < E * H; ++i) {
+        out[i] = quantize_global(g[i], inv);
+    }
+    r.resize_field<float>(1, {E});
+    std::copy(b.field_data<float>(5, here()), b.field_data<float>(5, here()) + E, r.field_data<float>(1, here()));
+    r.resize_field<float>(2, {2});
+    r.field_data<float>(2, here())[0] = scale;
+    r.field_data<float>(2, here())[1] = 0.0f;
+}
+
+void RouterScoring::run_ref_kernel(const RouterTable& r, const TokenBatch& x, RouterScore& s) {
+    const size_t E = r.dim(0), H = r.dim(1), N = x.tokens();
+    const int16_t* g = r.data(here());
+    const float* bias = r.field_data<float>(1, here());
+    const float ws = r.field_data<float>(2, here())[0], wshift = r.field_data<float>(2, here())[1];
+    const int16_t* xq = x.field_data<int16_t>(1, here());
+    const float xs = x.field_data<float>(2, here())[0];
+    s.resize({N, E});
+    float* out = s.data(here());
+    for (size_t t = 0; t < N; ++t) {
+        for (size_t e = 0; e < E; ++e) {
+            int64_t acc = 0;
+            for (size_t d = 0; d < H; ++d) {
+                acc += static_cast<int64_t>(xq[t * H + d]) * g[e * H + d];
+            }
+            out[t * E + e] = ref_sigmoid(static_cast<float>(acc) * xs * ws + wshift) + bias[e];
+        }
+    }
+}
+
+void GroupedTopK::run_ref_kernel(const RouterScore& s, ExpertSel& sel) {
+    const size_t N = s.dim(0), E = s.dim(1), G = groups_, kg = k_ / groups_, Eg = E / G;
+    if (E % G != 0 || kg > Eg) throw TypeError("moe: experts must split into groups of at least top_k / groups");
+    sel.resize({N, k_});
+    sel.resize_field<float>(1, {N, k_});
+    const float* sc = s.data(here());
+    int32_t* ids = sel.data(here());
+    float* w = sel.field_data<float>(1, here());
+    std::vector<int32_t> top_id(k_);
+    std::vector<float> top_w(k_);
+    for (size_t t = 0; t < N; ++t) {
+        for (size_t g = 0; g < G; ++g) {
+            int32_t* gi = top_id.data() + g * kg;
+            float* gw = top_w.data() + g * kg;
+            std::fill(gi, gi + kg, static_cast<int32_t>(g * Eg));
+            std::fill(gw, gw + kg, -1e30f);
+            for (size_t e = g * Eg; e < (g + 1) * Eg; ++e) {
+                const float v = sc[t * E + e];
+                for (size_t i = 0; i < kg; ++i) {
+                    if (v > gw[i]) {
+                        for (size_t j = kg - 1; j > i; --j) {
+                            gi[j] = gi[j - 1];
+                            gw[j] = gw[j - 1];
+                        }
+                        gi[i] = static_cast<int32_t>(e);
+                        gw[i] = v;
+                        break;
+                    }
+                }
+            }
+        }
+        float wsum = 0.0f;
+        for (size_t i = 0; i < kg; ++i) {
+            for (size_t g = 0; g < G; ++g) {
+                if (top_w[g * kg + i] > -1e29f) {
+                    wsum += top_w[g * kg + i];
+                }
+            }
+        }
+        const float scale_w = wsum > 1e-12f ? route_scale_ / wsum : 0.0f;
+        for (size_t i = 0; i < k_; ++i) {
+            ids[t * k_ + i] = top_id[i];
+            w[t * k_ + i] = top_w[i] * scale_w;
+        }
+    }
+}
+
+void ExpertFFN::run_ref_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
+    const size_t H = b.hidden(), I = b.inter(), N = x.tokens(), K = sel.dim(1);
+    const int16_t* w1 = b.data(here());
+    const int16_t* w3 = b.field_data<int16_t>(1, here());
+    const int16_t* w2 = b.field_data<int16_t>(2, here());
+    const float* dq = b.field_data<float>(6, here());
+    const auto slot = resident_slots(b, b.field_data<int32_t>(3, here()));
+    const int16_t* xq = x.field_data<int16_t>(1, here());
+    const float xs = x.field_data<float>(2, here())[0];
+    const int32_t* ids = sel.data(here());
+    const float* rw = sel.field_data<float>(1, here());
+    y.resize({N, H});
+    float* out = y.data(here());
+    std::fill(out, out + N * H, 0.0f);
+    std::vector<float> inter(I);
+    std::vector<int16_t> iq(I);
+    size_t used = 0;
+    for (size_t t = 0; t < N; ++t) {
+        const int16_t* xt = xq + t * H;
+        for (size_t i = 0; i < K; ++i) {
+            const int32_t rel = slot.at(static_cast<size_t>(ids[t * K + i]));
+            if (rel < 0) continue;  // computed by the device that holds this expert
+            ++used;
+            const int16_t* a = w1 + static_cast<size_t>(rel) * I * H;
+            const int16_t* c = w3 + static_cast<size_t>(rel) * I * H;
+            for (size_t r = 0; r < I; ++r) {
+                int64_t acc1 = 0, acc3 = 0;
+                for (size_t d = 0; d < H; ++d) {
+                    acc1 += static_cast<int64_t>(xt[d]) * a[r * H + d];
+                    acc3 += static_cast<int64_t>(xt[d]) * c[r * H + d];
+                }
+                const float f1 = static_cast<float>(acc1) * dq[0] * xs + dq[1];
+                const float f3 = static_cast<float>(acc3) * dq[2] * xs + dq[3];
+                inter[r] = f1 * ref_sigmoid(f1) * f3;
+            }
+            const float is = ref_global_scale(inter.data(), I), inv = 1.0f / is;
+            for (size_t r = 0; r < I; ++r) {
+                iq[r] = quantize_global(inter[r], inv);
+            }
+            const int16_t* o = w2 + static_cast<size_t>(rel) * H * I;
+            for (size_t r = 0; r < H; ++r) {
+                int64_t acc2 = 0;
+                for (size_t cI = 0; cI < I; ++cI) {
+                    acc2 += static_cast<int64_t>(iq[cI]) * o[r * I + cI];
+                }
+                out[t * H + r] += rw[t * K + i] * (static_cast<float>(acc2) * dq[4] * is + dq[5]);
+            }
+        }
+    }
+    HL_PERF_READ_BYTES(b, used * 3 * I * H * sizeof(int16_t));
+}
+
+namespace {
+
+std::vector<int16_t> random_int16(size_t n, uint64_t seed, int range) {
+    std::vector<int16_t> v(n);
+    uint64_t s = seed * 0x9E3779B97F4A7C15ull + 3;
+    for (auto& e : v) {  // splitmix64
+        s += 0x9E3779B97F4A7C15ull;
+        uint64_t z = s;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        e = static_cast<int16_t>(static_cast<int>(z % static_cast<uint64_t>(2 * range + 1)) - range);
+    }
+    return v;
+}
+
+struct Dims {
+    size_t H, I, E, R, k, groups;
+    explicit Dims(const runtime::Params& p)
+        : H(static_cast<size_t>(p.geti("hidden", 7168))), I(static_cast<size_t>(p.geti("inter", 2048))),
+          E(static_cast<size_t>(p.geti("experts", 256))), R(static_cast<size_t>(p.geti("resident", 0))),
+          k(static_cast<size_t>(p.geti("top_k", 8))), groups(static_cast<size_t>(p.geti("groups", 2))) {
+        if (R == 0 || R > E) R = E;
+    }
+};
+
+}  // namespace
+
+void register_pipeline() {
+    runtime::PipelineEntry e;
+    e.name = "moe";
+    e.description = "MoE as an MPP: int16 router table, sigmoid router scores, grouped top-k experts, "
+                    "int16 expert FFNs of the resident experts (kernels/moe semantics)";
+    e.env_keys = {"tokens"};
+    e.make = [](const runtime::Params& p) {
+        const Dims d(p);
+        auto quant = std::make_shared<RouterQuantizer>();
+        auto score = std::make_shared<RouterScoring>();
+        auto topk = std::make_shared<GroupedTopK>(d.k, d.groups, static_cast<float>(p.get("route_scale", 2.5)));
+        auto ffn = std::make_shared<ExpertFFN>();
+        // indexer = "separate" | "fused" (router + top-k) | "fpga" (router + top-k + FFNs on the U55C)
+        const std::string indexer = p.gets("indexer", "separate");
+        if (indexer == "fpga") {
+#ifdef HETEROLLM_WITH_TAPA
+            return compose_pipe(quant, make_fpga_moe(score, topk, ffn));
+#else
+            throw NotImplementedError("moe: indexer=fpga needs a build with TAPA=1");
+#endif
+        }
+        if (indexer == "fused") return compose_pipe(quant, fuse(score, topk, "compute_rel+retrieval"), ffn);
+        if (indexer != "separate") throw FormatError("moe: unknown indexer '" + indexer + "'");
+        return compose_pipe(quant, score, topk, ffn);
+    };
+    e.example_inputs = [](Pipeline& p, const runtime::Env& env, uint64_t seed, const runtime::Params& params) {
+        const Dims d(params);
+        const size_t N = static_cast<size_t>(env_get(env, "tokens", 4));
+        auto& b = p.get<ExpertBank>();
+        // Experts 0..R-1 are resident (the kernel testbench's weight distribution).
+        b.assign(random_int16(d.R * d.I * d.H, seed, 1000), {d.R, d.I, d.H});
+        b.assign_field<int16_t>(1, random_int16(d.R * d.I * d.H, seed + 1, 1000), {d.R, d.I, d.H});
+        b.assign_field<int16_t>(2, random_int16(d.R * d.H * d.I, seed + 2, 1000), {d.R, d.H, d.I});
+        std::vector<int32_t> ids(d.R);
+        for (size_t r = 0; r < d.R; ++r) ids[r] = static_cast<int32_t>(r);
+        b.assign_field<int32_t>(3, ids, {d.R});
+        b.assign_field<float>(4, random_floats(d.E * d.H, seed + 3, -0.1f, 0.1f), {d.E, d.H});
+        auto bias = random_floats(d.E, seed + 4, -0.01f, 0.01f);
+        // route_to_resident: bias the first top_k / groups resident experts into the selection.
+        if (params.geti("route_to_resident", 0))
+            for (size_t r = 0; r < std::min(d.R, d.k / d.groups); ++r) bias[r] = 10.0f - static_cast<float>(r);
+        b.assign_field<float>(5, bias, {d.E});
+        const float ws = 1.0f / 32767.0f;
+        b.assign_field<float>(6, std::vector<float>{ws, 0.0f, ws, 0.0f, ws, 0.0f}, {6});
+        // The prologue's global int16 quantization of the hidden states.
+        auto x = random_floats(N * d.H, seed + 5);
+        float mx = 0.0f;
+        for (float v : x) mx = std::max(mx, std::fabs(v));
+        const float xs = mx > 0.0f ? mx / 32767.0f : 1.0f, inv = 1.0f / xs;
+        std::vector<int16_t> xq(N * d.H);
+        for (size_t i = 0; i < xq.size(); ++i) xq[i] = quantize_global(x[i], inv);
+        auto& tb = p.get<TokenBatch>();
+        tb.assign(x, {N, d.H});
+        tb.assign_field<int16_t>(1, xq, {N, d.H});
+        tb.assign_field<float>(2, std::vector<float>{xs}, {1});
+    };
+    e.detect_env = [](Pipeline& p) { return runtime::Env{{"tokens", static_cast<int64_t>(p.get<TokenBatch>().tokens())}}; };
+    runtime::Registry::get().add(std::move(e));
+}
+
+}  // namespace moe
+}  // namespace lib
+}  // namespace heterollm

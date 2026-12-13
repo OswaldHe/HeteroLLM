@@ -1,0 +1,37 @@
+{
+ "name": "wse3",
+ "kind": "df",
+ "description": "Cerebras WSE-3 (44 GB on-wafer SRAM)",
+ "freq_mhz": 1100,
+ "peak_tops": {
+  "f16": 62500.0,
+  "bf16": 62500.0,
+  "f32": 15600.0,
+  "f8": 125000.0,
+  "i8": 125000.0,
+  "i16": 62500.0,
+  "i32": 15600.0
+ },
+ "offchip_gbps": 1200,
+ "offchip_gb": 12000,
+ "sram_gbps": 21000000,
+ "sram_mb": 44000,
+ "persistent_onchip": true,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 0.5,
+  "other": 1
+ },
+ "launch_us": 5,
+ "power_w": {
+  "active": 23000,
+  "idle": 5000
+ },
+ "source": "Cerebras WSE-3 announcement (44 GB SRAM, 21 PB/s, 125 PF peak AI compute); dense FP16 = half of peak, MemoryX bandwidth and power assumed"
+}

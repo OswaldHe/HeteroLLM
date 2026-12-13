@@ -1,0 +1,235 @@
+{
+ "pipeline": "moe",
+ "system": "mi210+emulated",
+ "params": {
+  "resident": 32
+ },
+ "measurements": [
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.000750032
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.0007202119999999999
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.000722802
+  },
+  {
+   "stage": "prepare_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 512
+   },
+   "seconds": 0.000730192
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.00018076499999999997
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.001676284
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.014714425500000001
+  },
+  {
+   "stage": "apply_mem",
+   "location": "dense",
+   "env": {
+    "tokens": 512
+   },
+   "seconds": 0.058061462499999994
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 6.2075e-05
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.00011018
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.00047680600000000003
+  },
+  {
+   "stage": "compute_rel",
+   "location": "dense",
+   "env": {
+    "tokens": 512
+   },
+   "seconds": 0.0018127899999999999
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 0.00023455099999999997
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.00032537099999999997
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.00042605149999999994
+  },
+  {
+   "stage": "retrieval",
+   "location": "dense",
+   "env": {
+    "tokens": 512
+   },
+   "seconds": 0.0004328909999999999
+  }
+ ],
+ "energy": [
+  {
+   "env": {
+    "tokens": 1
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0005118499793324302,
+   "busy_s": {
+    "dense": 0.00047739099999999997
+   },
+   "power_w": {
+    "dense": 100.07514450867052
+   },
+   "idle_w": {
+    "dense": 141.32828282828282
+   },
+   "energy_j": {
+    "dense": 0.05122346064845298
+   }
+  },
+  {
+   "env": {
+    "tokens": 16
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.0022056508256984362,
+   "busy_s": {
+    "dense": 0.0021118350000000003
+   },
+   "power_w": {
+    "dense": 188.22510822510822
+   },
+   "idle_w": {
+    "dense": 141.32828282828282
+   },
+   "energy_j": {
+    "dense": 0.41515886537388746
+   }
+  },
+  {
+   "env": {
+    "tokens": 128
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.015949564668569404,
+   "busy_s": {
+    "dense": 0.015617283000000001
+   },
+   "power_w": {
+    "dense": 212.04615384615386
+   },
+   "idle_w": {
+    "dense": 141.32828282828282
+   },
+   "energy_j": {
+    "dense": 3.382043843490648
+   }
+  },
+  {
+   "env": {
+    "tokens": 512
+   },
+   "stages": {
+    "apply_mem": "dense",
+    "compute_rel": "dense",
+    "prepare_mem": "dense",
+    "retrieval": "dense"
+   },
+   "forward_s": 0.06125150312294775,
+   "busy_s": {
+    "dense": 0.06030714349999999
+   },
+   "power_w": {
+    "dense": 234.3048780487805
+   },
+   "idle_w": {
+    "dense": 141.32828282828282
+   },
+   "energy_j": {
+    "dense": 14.35152596952677
+   }
+  }
+ ]
+}

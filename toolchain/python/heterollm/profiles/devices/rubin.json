@@ -1,0 +1,36 @@
+{
+ "name": "rubin",
+ "kind": "dense",
+ "description": "NVIDIA Rubin GPU (288 GB HBM4)",
+ "freq_mhz": 2000,
+ "peak_tops": {
+  "f8": 25000.0,
+  "f16": 12500.0,
+  "bf16": 12500.0,
+  "f32": 130.0,
+  "i8": 25000.0,
+  "i32": 130.0
+ },
+ "offchip_gbps": 22000,
+ "offchip_gb": 288,
+ "sram_gbps": 120000,
+ "sram_mb": 256,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 1,
+  "other": 1
+ },
+ "launch_us": 3,
+ "power_w": {
+  "active": 1800,
+  "idle": 200
+ },
+ "source": "NVIDIA Rubin platform blog (288 GB HBM4, 22 TB/s, 50 PF NVFP4); FP8/FP16 = 1/2, 1/4 of NVFP4, f32/int, SRAM and power assumed"
+}

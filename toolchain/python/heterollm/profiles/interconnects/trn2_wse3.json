@@ -1,0 +1,11 @@
+{
+ "name": "trn2_wse3",
+ "description": "Trainium2 server <-> Cerebras CS-3",
+ "links": {
+  "dense->df": {
+   "gbps": 100.0,
+   "latency_us": 10.0
+  }
+ },
+ "source": "assumed: 800 Gb/s high-speed interconnect"
+}

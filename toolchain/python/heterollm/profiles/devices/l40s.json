@@ -1,0 +1,38 @@
+{
+ "name": "l40s",
+ "kind": "dense",
+ "description": "NVIDIA L40S (Ada, 48 GB GDDR6)",
+ "freq_mhz": 2520,
+ "peak_tops": {
+  "f32": 91.6,
+  "f16": 362.0,
+  "bf16": 362.0,
+  "f8": 733.0,
+  "i8": 733.0,
+  "i16": 91.6,
+  "i32": 45.8,
+  "i64": 22.9
+ },
+ "offchip_gbps": 864,
+ "offchip_gb": 48,
+ "sram_gbps": 45800,
+ "sram_mb": 114,
+ "persistent_onchip": false,
+ "op_cost": {
+  "add": 1,
+  "mul": 1,
+  "mac": 1,
+  "div": 4,
+  "exp": 4,
+  "log": 4,
+  "sqrt": 4,
+  "cmp": 1,
+  "other": 1
+ },
+ "launch_us": 5,
+ "power_w": {
+  "active": 350,
+  "idle": 35
+ },
+ "source": "NVIDIA L40S datasheet (dense tensor peaks); sram = L2 96 MB + 142 SM x 128 KB L1, 128 B/clk/SM; integer peaks and idle power assumed"
+}

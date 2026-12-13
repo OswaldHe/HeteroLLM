@@ -1,0 +1,7 @@
+{
+ "name": "trn2_core",
+ "description": "AWS Trainium2 NeuronCore: dense engines + GPSIMD engine",
+ "dense": "trn2_core_dense",
+ "df": "trn2_core_gpsimd",
+ "interconnect": "trn_sbuf"
+}

@@ -1,0 +1,19 @@
+{
+ "name": "ena_g6e_f2",
+ "description": "AWS EC2 g6e.4xlarge <-> f2.6xlarge over the Elastic Network Adapter (TCP)",
+ "links": {
+  "dense->df": {
+   "gbps": 1.25,
+   "latency_us": 500
+  },
+  "host->dense": {
+   "gbps": 25.0,
+   "latency_us": 10
+  },
+  "host->df": {
+   "gbps": 12.0,
+   "latency_us": 10
+  }
+ },
+ "source": "0.5 ms TCP overhead (paper, Section VII-E); 10 Gb/s effective bandwidth assumed"
+}

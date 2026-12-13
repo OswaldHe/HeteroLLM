@@ -1,0 +1,7 @@
+{
+ "name": "g6e_f2",
+ "description": "Ethernet-connected AWS g6e.4xlarge (L40S) + f2.6xlarge (FPGA)",
+ "dense": "l40s",
+ "df": "f2_vu47p",
+ "interconnect": "ena_g6e_f2"
+}

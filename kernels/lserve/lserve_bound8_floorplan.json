@@ -1,0 +1,47 @@
+{
+  "top": "lserve_bound8_top",
+  "pblocks": {
+    "SLR0": [
+      "l8_read_pages_0",
+      "l8_read_pages_1",
+      "l8_read_pages_2",
+      "l8_read_pages_3",
+      "l8_read_pages_4",
+      "l8_read_pages_5",
+      "l8_read_pages_6",
+      "l8_read_pages_7",
+      "l8_read_pages_8",
+      "l8_read_pages_9",
+      "l8_read_pages_10",
+      "l8_read_pages_11",
+      "l8_read_pages_12",
+      "l8_read_pages_13",
+      "l8_read_pages_14",
+      "l8_read_pages_15",
+      "l8_core_0",
+      "l8_core_1",
+      "l8_core_2",
+      "l8_core_3",
+      "l8_core_4",
+      "l8_config_0",
+      "l8_query_0",
+      "l8_write_ids_0"
+    ],
+    "SLR1": [
+      "l8_core_5",
+      "l8_core_6",
+      "l8_core_7",
+      "l8_core_8",
+      "l8_core_9",
+      "l8_core_10",
+      "l8_topk_0"
+    ],
+    "SLR2": [
+      "l8_core_11",
+      "l8_core_12",
+      "l8_core_13",
+      "l8_core_14",
+      "l8_core_15"
+    ]
+  }
+}

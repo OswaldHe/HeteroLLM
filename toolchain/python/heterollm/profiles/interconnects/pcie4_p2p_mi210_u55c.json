@@ -1,0 +1,50 @@
+{
+ "name": "pcie4_p2p_mi210_u55c",
+ "description": "MI210 <-> U55C over PCIe Gen4 with U55C P2P buffers registered on the GPU",
+ "links": {
+  "dense->df": {
+   "unit": "KB",
+   "segments": [
+    {
+     "upperbound": 128,
+     "slope": 0.0572196,
+     "intercept": 0.146988822
+    },
+    {
+     "upperbound": -1,
+     "slope": 0.0,
+     "intercept": 4.0
+    }
+   ]
+  },
+  "df->dense": {
+   "unit": "KB",
+   "segments": [
+    {
+     "upperbound": 128,
+     "slope": 0.04026108541,
+     "intercept": 0.2636861476
+    },
+    {
+     "upperbound": 65536,
+     "slope": 3.572910652e-05,
+     "intercept": 4.135097206
+    },
+    {
+     "upperbound": -1,
+     "slope": 0.0,
+     "intercept": 6.09
+    }
+   ]
+  },
+  "host->dense": {
+   "gbps": 25.0,
+   "latency_us": 10
+  },
+  "host->df": {
+   "gbps": 12.0,
+   "latency_us": 10
+  }
+ },
+ "source": "dense<->df measured on the MI210+U55C host (formerly backend/modeling/pcie_config/p2p_host_jump.json, piecewise-linear GB/s vs KB); host links assumed"
+}
