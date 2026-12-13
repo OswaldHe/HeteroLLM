@@ -169,6 +169,9 @@ xclbin-u55c-seer-threshold-hl: seerattention/seer_threshold_hl.xo seerattention/
 hls-u55c-hmt: hmt/hmt.xo
 hmt/hmt.xo: hmt/hmt_recall.h
 	$(TOOL) --work-dir hmt/work.xo_hmt compile --top hmt_recall_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
+hls-u55c-moe: moe/moe.xo
+moe/moe.xo: moe/moe_kernel.cpp moe/moe_kernel.h
+	$(TOOL) --work-dir moe/work.xo_moe compile --top moe_fpga_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
 hls-u55c-engram: deepseek_engram/engram.xo
 deepseek_engram/engram.xo: deepseek_engram/engram.h
 	$(TOOL) --work-dir deepseek_engram/work.xo_engram compile --top engram_fpga_top --platform $(PLATFORM) --clock-period 3.33 -f $< -o $@
