@@ -68,6 +68,15 @@ def _compare(ref, got):
     return res
 
 
+def _df_on_host(g, plan):
+    """The plan with its FPGA (df) stages on the host: the FPGA stages get the same inputs as in the
+    plan (e.g. a key index the GPU prepared), so comparing the two isolates the FPGA kernels from
+    the other devices' own differences to the functional definitions."""
+    stages = {s: "host" if loc == "df" else loc for s, loc in plan["stages"].items()}
+    data = {d: "host" if loc == "df" else loc for d, loc in plan.get("data", {}).items()}
+    return g.with_transfers({"stages": stages, "data": data})
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pipeline", required=True)
@@ -86,7 +95,9 @@ def main():
                     help="seconds of back-to-back forward() per (env, plan) with power sampling (0: off)")
     ap.add_argument("--check", action="store_true",
                     help="run every sweep point once on the host (the functional definitions) and compare each "
-                         "plan's retrieved ids and outputs with it")
+                         "plan's retrieved ids and outputs with it; a plan with FPGA stages is also compared with "
+                         "itself with those stages on the host, which decides the check (the GPU stages' own "
+                         "differences to the definitions show in the first comparison, as for GPU-only plans)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -137,6 +148,11 @@ def main():
             m.read_memory()
             ref = _snapshot(m, m.forward())
         for plan in plans:
+            df_ref = None
+            if ref is not None and "df" in plan["stages"].values():
+                m.set_plan(_df_on_host(g, plan))
+                m.read_memory()
+                df_ref = _snapshot(m, m.forward())
             m.set_plan(plan)
             samples = {}
             out = None
@@ -165,10 +181,18 @@ def main():
                 e2e[:] = [r for r in e2e if (r["env"], r["stages"]) != (m.env(), dict(m.plan["stages"]))]
                 e2e.append({"env": m.env(), "stages": dict(m.plan["stages"]), "forward_us": statistics.median(totals)})
             if ref is not None:
-                c = _compare(ref, _snapshot(m, out))
-                ok = c.get("ids_overlap", 1.0) >= 0.99 and c["output_rel_err"] <= 1e-2
-                print(f"  check vs the functional definitions: " + ", ".join(f"{k}={v:.4g}" for k, v in c.items()) +
-                      ("" if ok else "  CHECK FAILED"))
+                got = _snapshot(m, out)
+                c = _compare(ref, got)
+                passes = lambda r: r.get("ids_overlap", 1.0) >= 0.99 and r["output_rel_err"] <= 1e-2
+                line = "  check vs the functional definitions: " + ", ".join(f"{k}={v:.4g}" for k, v in c.items())
+                if df_ref is not None:
+                    d = _compare(df_ref, got)
+                    ok = passes(d)
+                    line += "; FPGA stages vs the host: " + ", ".join(f"{k}={v:.4g}" for k, v in d.items())
+                    c.update({f"fpga_{k}": v for k, v in d.items()})
+                else:
+                    ok = passes(c)
+                print(line + ("" if ok else "  CHECK FAILED"))
                 checks[:] = [r for r in checks if (r["env"], r["stages"]) != (m.env(), dict(m.plan["stages"]))]
                 checks.append({"env": m.env(), "stages": dict(m.plan["stages"]), **c, "ok": ok})
             if meter:
