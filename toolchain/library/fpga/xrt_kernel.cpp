@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <chrono>
 #include <cstdio>
@@ -68,10 +69,17 @@ Loaded& loaded(const std::string& xclbin) {
 
 xrt::device& loaded_device(const std::string& xclbin) { return loaded(xclbin).device; }
 
+int XrtKernel::bank_index(const std::string& tag) const {
+    for (const auto& m : xrt::xclbin(xclbin_).get_mems())
+        if (m.get_tag() == tag && m.get_used()) return static_cast<int>(m.get_index());
+    throw std::runtime_error("no memory bank " + tag + " in " + xclbin_);
+}
+
 XrtKernel::XrtKernel(const std::string& xclbin, const std::string& kernel_name) {
     Loaded& l = loaded(xclbin);
     device_ = l.device;
     uuid_ = l.uuid;
+    xclbin_ = xclbin;
     {
         xrt::kernel k(device_, uuid_, kernel_name);
         for (int i = 0; i < 256; ++i) {

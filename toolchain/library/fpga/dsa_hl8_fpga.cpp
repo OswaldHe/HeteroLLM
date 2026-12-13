@@ -119,10 +119,13 @@ private:
                 fpga::XrtKernel::upload(st.keys.back(), keys_[b][c].data(), keys_[b][c].size());
             }
             // query and weights as sub-buffers of one buffer: one DMA per call
-            st.qw = std::make_unique<xrt::bo>(x->buffer(2, qb + wb));
+            // query, weights and ids in HBM[0], which no streaming port uses (keys on HBM[1..4],
+            // shifts on HBM[7]): in a key reader's bank the query reads stalled behind its backed-up
+            // responses, and the kernel hung (MACs load the query before they take keys)
+            st.qw = std::make_unique<xrt::bo>(x->buffer_in_bank("HBM[0]", qb + wb));
             st.q = std::make_unique<xrt::bo>(*st.qw, qb, 0);
             st.w = std::make_unique<xrt::bo>(*st.qw, wb, qb);
-            st.ids = std::make_unique<xrt::bo>(x->buffer(5 + k::D8_KCH, ib));
+            st.ids = std::make_unique<xrt::bo>(x->buffer_in_bank("HBM[0]", ib));
             st.run = fpga::XrtRun(x);
             st.run.set_arg(2, *st.q);
             st.run.set_arg(3, *st.w);

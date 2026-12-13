@@ -44,6 +44,7 @@
 #include <xrt/xrt_bo.h>
 #include <xrt/xrt_device.h>
 #include <xrt/xrt_kernel.h>
+#include <experimental/xrt_xclbin.h>
 #include <experimental/xrt_ip.h>
 
 namespace heterollm {
@@ -345,6 +346,15 @@ public:
         poison(bo, bytes, nullptr);
         return bo;
     }
+    /// Buffer in a named bank (e.g. "HBM[0]") of an argument connected to several banks: an
+    /// argument read while other ports stream from its default bank can stall behind their
+    /// responses in that memory channel (the int8 DSA's query hung behind key reader 0 on HBM[1]).
+    xrt::bo buffer_in_bank(const std::string& tag, size_t bytes) {
+        xrt::bo bo(device_, bytes, static_cast<unsigned>(bank_index(tag)));
+        poison(bo, bytes, nullptr);
+        return bo;
+    }
+    int bank_index(const std::string& tag) const;
     static void poison(xrt::bo& bo, size_t bytes, char* host) {
         static const bool all = [] {
             const char* e = std::getenv("HETEROLLM_XRT_POISON");
@@ -402,6 +412,7 @@ private:
     XrtKernel(const std::string& xclbin, const std::string& kernel_name);
     xrt::device device_;
     xrt::uuid uuid_;
+    std::string xclbin_;
     std::optional<xrt::kernel> kernel_;  // XRT-scheduled runs
     std::optional<xrt::ip> ip_;          // direct control
     std::vector<int> groups_;            // memory bank per argument
