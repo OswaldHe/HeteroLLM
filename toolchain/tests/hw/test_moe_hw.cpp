@@ -91,8 +91,10 @@ TEST_CASE("hw: the U55C MoE router (router + grouped top-k) matches the function
     runtime::register_library();
     DeviceGuard guard;
     const char* bit = std::getenv("HETEROLLM_MOE_ROUTER_BITSTREAM");
-    runtime::Params p;  // the kernel's 256 experts of hidden 7168; two resident experts keep the FFNs small
-    p.num = {{"resident", 2}};
+    // The kernel's 256 experts of hidden 7168; two resident experts, routed to (a nonzero output),
+    // keep the FFNs small.
+    runtime::Params p;
+    p.num = {{"resident", 2}, {"route_to_resident", 1}};
     tapa_df::install("u55c", bit ? bit : "");
     runtime::Params pf = p;
     pf.str["indexer"] = "fpga_router";
