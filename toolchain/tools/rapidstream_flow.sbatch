@@ -36,6 +36,8 @@ case "$KERNEL" in
   bm25-manual)   XO=bm25/bm25-manual.xo;        CFG=bm25/bm25_manual_link.cfg;               OUT=bm25/indexer_bm25.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
+# RS_JOBS: tapaopt's parallel jobs (default 8; each area synthesis is a Vivado). PLACE_DIRECTIVE: Vivado
+# placement directive (default Explore; e.g. AltSpreadLogic_high for a congested design).
 # OUT_SUFFIX: name the bitstream next to the current one (e.g. .rsfix), not over it.
 [ -n "$OUT_SUFFIX" ] && OUT=${OUT%.xclbin}$OUT_SUFFIX.xclbin
 # HLS=1: regenerate the .xo first, even if it is newer than its sources (e.g. another HLS release).
@@ -57,7 +59,7 @@ FP=${FLOORPLAN:-$R/floorplan_$KERNEL.json}  # per-kernel cell pre-assignments (F
 cd "$W"
 set -x
 date
-rapidstream-tapaopt -j 8 --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
+rapidstream-tapaopt -j ${RS_JOBS:-8} --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
   --device-config "$R/u55c_device.json" --floorplan-config "$FP" \
   --pipeline-config "$R/pipeline_config.json" --implementation-config "$R/impl_config.json" \
   --connectivity-ini "$W/link.ini"
@@ -84,7 +86,7 @@ v++ --link --kernel \${TOP} --platform \${PLATFORM} --target hw --report_level 2
   --temp_dir "\${OUTPUT_DIR}/\${TOP}_\${PLATFORM}.temp" --optimize 3 --connectivity.nk \${TOP}:1:\${TOP} --save-temps \\
   "$S/updated.xo" --vivado.synth.jobs 8 --vivado.prop=run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1 \\
   --vivado.prop=run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore \\
-  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore \\
+  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=${PLACE_DIRECTIVE:-Explore} \\
   --vivado.prop=run.impl_1.STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE=Explore \\
   --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$S/xdc/floorplan.xdc \\
   --config "$W/link.ini" --remote_ip_cache /var/tmp/\$USER/remote_ip_cache \\
