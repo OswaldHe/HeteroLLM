@@ -51,6 +51,10 @@ constexpr int KV_WEIGHT_URAM_WORDS = KV_WEIGHT_VECS_PER_CHANNEL * 4;  // 163840
 
 using vec16i_t = tapa::vec_t<int, 16>;
 using vec16s_t = tapa::vec_t<ap_int<16>, 16>;
+// Streams that cross dies (weights from the HBM readers, embeddings from the table readers)
+// carry a quarter HBM word: 64 bits instead of 256 (the weights move once, the embeddings
+// 8 words per TOK_PAR tokens; the 256-bit streams crowded the SLR crossings, congestion 7)
+using vec4s_t = tapa::vec_t<ap_int<16>, 4>;
 // Accumulator: 16×16 multiply = 32 bits, sum of 128 products = +7 bits (39),
 // sum across 8 channels = +3 bits (42). Use ap_int<42> for full precision.
 using vec16acc_t = tapa::vec_t<ap_int<42>, 16>;
@@ -198,12 +202,16 @@ void read_head_embed(
     tapa::istream<int>& lo_id_fifo,
     tapa::istream<int>& hi_id_fifo,
     tapa::async_mmap<vec16s_t>& embed_mem,
-    tapa::ostream<vec16s_t>& lo_embed_fifo,
-    tapa::ostream<vec16s_t>& hi_embed_fifo
+    tapa::ostream<vec4s_t>& lo_embed_fifo,
+    tapa::ostream<vec4s_t>& hi_embed_fifo
 ) {
+    // Requests run ahead; each 256-bit response leaves as four 64-bit quarters.
     const int total = L * 2 * EMBED_DIM_DIV_16;
     int row = 0;
-    for (int i_req = 0, i_resp = 0; i_resp < total;) {
+    vec16s_t cur;
+    int left = 0, i_resp = 0;  // quarters of cur still to send; responses taken
+    bool cur_lo = true;
+    for (int i_req = 0, sent = 0; sent < total * 4;) {
         #pragma HLS pipeline II=1
         if ((i_req < total) & !embed_mem.read_addr.full()) {
             const int j = i_req & (2 * EMBED_DIM_DIV_16 - 1);
@@ -215,12 +223,24 @@ void read_head_embed(
                 ++i_req;
             }
         }
-        if (!embed_mem.read_data.empty()) {
-            vec16s_t tmp;
-            embed_mem.read_data.try_read(tmp);
-            if ((i_resp & (2 * EMBED_DIM_DIV_16 - 1)) < EMBED_DIM_DIV_16) lo_embed_fifo.write(tmp);
-            else hi_embed_fifo.write(tmp);
-            ++i_resp;
+        if (left == 0) {
+            if (!embed_mem.read_data.empty()) {
+                embed_mem.read_data.try_read(cur);
+                cur_lo = (i_resp & (2 * EMBED_DIM_DIV_16 - 1)) < EMBED_DIM_DIV_16;
+                ++i_resp;
+                left = 4;
+            }
+        } else {
+            vec4s_t q;
+            const int k0 = (4 - left) * 4;
+            for (int k = 0; k < 4; k++) {
+                #pragma HLS unroll
+                q[k] = cur[k0 + k];
+            }
+            if (cur_lo) lo_embed_fifo.write(q);
+            else hi_embed_fifo.write(q);
+            --left;
+            ++sent;
         }
     }
 }
@@ -239,21 +259,33 @@ void read_head_embed(
 void read_kv_proj_weights(
     const int load_w,
     tapa::async_mmap<vec16s_t>& kv_weight_mem,
-    tapa::ostream<vec16s_t>& kv_proj_weight_fifo
+    tapa::ostream<vec4s_t>& kv_proj_weight_fifo
 ) {
     if (!load_w) return;  // the weights are still in kv_projection's URAM from an earlier call
-    for (int i_req = 0, i_resp = 0; i_resp < KV_WEIGHT_VECS_PER_PORT;) {
+    vec16s_t cur;
+    int left = 0;  // quarters of cur still to send
+    for (int i_req = 0, sent = 0; sent < KV_WEIGHT_VECS_PER_PORT * 4;) {
         #pragma HLS pipeline II=1
         if ((i_req < KV_WEIGHT_VECS_PER_PORT) &
             !kv_weight_mem.read_addr.full()) {
             kv_weight_mem.read_addr.try_write(i_req);
             ++i_req;
         }
-        if (!kv_weight_mem.read_data.empty()) {
-            vec16s_t tmp;
-            kv_weight_mem.read_data.try_read(tmp);
-            kv_proj_weight_fifo.write(tmp);
-            ++i_resp;
+        if (left == 0) {
+            if (!kv_weight_mem.read_data.empty()) {
+                kv_weight_mem.read_data.try_read(cur);
+                left = 4;
+            }
+        } else {
+            vec4s_t q;
+            const int k0 = (4 - left) * 4;
+            for (int k = 0; k < 4; k++) {
+                #pragma HLS unroll
+                q[k] = cur[k0 + k];
+            }
+            kv_proj_weight_fifo.write(q);
+            --left;
+            ++sent;
         }
     }
 }
@@ -293,10 +325,10 @@ void seed_chain_zero(
 void kv_projection(
     const int L,
     const int load_w,
-    tapa::istream<vec16s_t>& kv_proj_weight_fifo,
-    tapa::istream<vec16s_t>& kv_proj_weight_fifo_b,
-    tapa::istream<vec16s_t>& embed_fifo_lo,
-    tapa::istream<vec16s_t>& embed_fifo_hi,
+    tapa::istream<vec4s_t>& kv_proj_weight_fifo,
+    tapa::istream<vec4s_t>& kv_proj_weight_fifo_b,
+    tapa::istream<vec4s_t>& embed_fifo_lo,
+    tapa::istream<vec4s_t>& embed_fifo_hi,
     tapa::istream<chain_t>& prev_partial_fifo,
     tapa::ostream<chain_t>& next_partial_fifo
 ) {
@@ -312,19 +344,19 @@ void kv_projection(
     // cycle: even vector 2i from port a, odd 2i+1 from port b. i = row * 4 + c.
     if (load_w) {
     load_w_loop: for (int i = 0; i < KV_WEIGHT_VECS_PER_PORT; i++) {
-        #pragma HLS pipeline II=1
+        #pragma HLS pipeline II=4
         #pragma HLS dependence variable=lane_w inter false
         #pragma HLS dependence variable=shared_w inter false
-        vec16s_t wa = kv_proj_weight_fifo.read();
-        vec16s_t wb = kv_proj_weight_fifo_b.read();
+        // a vector arrives as four 64-bit quarters per port: one word (4 int16) each
         ap_uint<64> word[8];
         #pragma HLS array_partition variable=word complete
         for (int j = 0; j < 4; j++) {
-            #pragma HLS unroll
+            const vec4s_t qa = kv_proj_weight_fifo.read();
+            const vec4s_t qb = kv_proj_weight_fifo_b.read();
             for (int k = 0; k < 4; k++) {
                 #pragma HLS unroll
-                word[j](k * 16 + 15, k * 16) = (ap_uint<16>)wa[j * 4 + k];
-                word[4 + j](k * 16 + 15, k * 16) = (ap_uint<16>)wb[j * 4 + k];
+                word[j](k * 16 + 15, k * 16) = (ap_uint<16>)qa[k];
+                word[4 + j](k * 16 + 15, k * 16) = (ap_uint<16>)qb[k];
             }
         }
         const int r = (i >> 2) & 3;                    // row in its group
@@ -364,20 +396,20 @@ void kv_projection(
         #pragma HLS loop_tripcount min=1 max=256
 
         for (int tok = 0; tok < TOK_PAR; tok++) {
-            for (int i = 0; i < EMBED_DIM_DIV_16; i++) {
+            for (int i = 0; i < EMBED_DIM / 4; i++) {
                 #pragma HLS pipeline II=1
-                vec16s_t v = embed_fifo_lo.read();
-                for (int k = 0; k < 16; k++) {
+                vec4s_t v = embed_fifo_lo.read();
+                for (int k = 0; k < 4; k++) {
                     #pragma HLS unroll
-                    embed_buf[tok][i * 16 + k] = v[k];
+                    embed_buf[tok][i * 4 + k] = v[k];
                 }
             }
-            for (int i = 0; i < EMBED_DIM_DIV_16; i++) {
+            for (int i = 0; i < EMBED_DIM / 4; i++) {
                 #pragma HLS pipeline II=1
-                vec16s_t v = embed_fifo_hi.read();
-                for (int k = 0; k < 16; k++) {
+                vec4s_t v = embed_fifo_hi.read();
+                for (int k = 0; k < 4; k++) {
                     #pragma HLS unroll
-                    embed_buf[tok][EMBED_DIM + i * 16 + k] = v[k];
+                    embed_buf[tok][EMBED_DIM + i * 4 + k] = v[k];
                 }
             }
         }
@@ -615,15 +647,15 @@ void engram_fpga_top(
     tapa::streams<int, KV_WEIGHT_CHANNELS> hi_head_id_fifos("hi_head_id_fifos");
 
     // ── Per-channel embedding streams (int16) ──
-    tapa::streams<vec16s_t, KV_WEIGHT_CHANNELS>
+    tapa::streams<vec4s_t, KV_WEIGHT_CHANNELS>
         head_embed_lo("head_embed_lo");
-    tapa::streams<vec16s_t, KV_WEIGHT_CHANNELS>
+    tapa::streams<vec4s_t, KV_WEIGHT_CHANNELS>
         head_embed_hi("head_embed_hi");
 
     // ── Per-channel KV weight streams (int16, streamed once for URAM caching) ──
-    tapa::streams<vec16s_t, KV_WEIGHT_CHANNELS>
+    tapa::streams<vec4s_t, KV_WEIGHT_CHANNELS>
         kv_weight_fifos("kv_weight_fifos");
-    tapa::streams<vec16s_t, KV_WEIGHT_CHANNELS>
+    tapa::streams<vec4s_t, KV_WEIGHT_CHANNELS>
         kv_weight_fifos_b("kv_weight_fifos_b");
 
     // ── Reduction chain: KV_WEIGHT_CHANNELS + 1 links (int42 accumulator) ──
