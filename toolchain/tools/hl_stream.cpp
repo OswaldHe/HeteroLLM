@@ -212,11 +212,11 @@ int main(int argc, char** argv) {
                     else if (mods[m].rfind("wait", 0) == 0) pol.max_wait_us = std::stod(mods[m].substr(4));
                     else throw std::invalid_argument("unknown policy modifier " + mods[m]);
                 }
-                // grouped: the grouped FFN for DF-routed tokens; dense_only+grouped: for the dense
-                // unit's own tokens (an ablation: the GPU-only baseline with the grouped kernel)
+                // grouped: the grouped FFN for every token (dense_only+grouped: an ablation, the
+                // GPU-only baseline with the grouped kernel)
                 const auto ffn_of = [&](bool g) { return g ? std::static_pointer_cast<BaseStage>(grouped_ffn) : src.stages().at(2); };
                 ts.set_back_ffn(ffn_of(grouped));
-                ts.set_dense_ffn(ffn_of(grouped && pol.kind != rt::StreamPolicy::Kind::DYNAMIC));
+                ts.set_dense_ffn(ffn_of(grouped));
                 if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
                 std::vector<double> mk, mean, p99;
                 nlohmann::json last;

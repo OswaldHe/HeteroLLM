@@ -375,9 +375,13 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
             const double now = clk.now();
             if (pol.steal && ops.dense && !pol.front_dense.empty() && next < N && arrival_us[next] <= now &&
                 df_busy_until >= 0) {
-                const size_t first = next, e = std::max(arrived_from(first, now, pol.dense_cap ? pol.dense_cap : pol.route_cap), first + 1);
+                // every arrived query (at most dense_cap): a backlog the DF unit would route group by
+                // group goes to the dense unit in one call when the model says that is sooner
+                const size_t first = next, e = std::max(arrived_from(first, now, pol.dense_cap), first + 1);
                 const double n = static_cast<double>(e - first);
-                const double via_df = (df_busy_until - now) + pol.front_df(n) + pol.transfer_us;
+                const double via_df = (df_busy_until - now) + std::ceil(n / static_cast<double>(std::max<size_t>(pol.route_cap, 1))) *
+                                                                  pol.front_df(std::min(n, static_cast<double>(std::max<size_t>(pol.route_cap, 1)))) +
+                                      pol.transfer_us;
                 if (pol.front_dense(n) < via_df) {
                     next = e;
                     StreamGroup g;
