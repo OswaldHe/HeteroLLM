@@ -181,6 +181,8 @@ public:
                 std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn);
     /// The FFN stage of DF-routed queries (default: ffn), e.g. ExpertFFN(grouped = true).
     void set_back_ffn(std::shared_ptr<BaseStage> ffn);
+    /// The FFN stage of dense-routed queries (default: ffn).
+    void set_dense_ffn(std::shared_ptr<BaseStage> ffn);
     runtime::StreamOps ops();
     /// Forget the results of the previous run.
     void clear();

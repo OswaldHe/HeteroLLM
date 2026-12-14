@@ -253,6 +253,11 @@ TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBan
     for (int32_t e : bank.field_to_vector<int32_t>(3)) resident_.at(static_cast<size_t>(e)) = 1;
 }
 
+void TokenStream::set_dense_ffn(std::shared_ptr<BaseStage> ffn) {
+    ffn_ = std::move(ffn);
+    ffn_->set_device(Location::DENSE);
+}
+
 void TokenStream::set_back_ffn(std::shared_ptr<BaseStage> ffn) {
     back_ffn_ = std::move(ffn);
     back_ffn_->set_device(Location::DENSE);
