@@ -51,9 +51,10 @@ W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not colli
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
-# Turn off the async_mmap channels a task never uses (KEEP_MMAP_CHANNELS=1: keep them):
-# otherwise their wide FIFOs may be floorplanned dies away from the adapter.
-[ -n "$KEEP_MMAP_CHANNELS" ] || python3 "$ROOT/toolchain/tools/xo_readonly_mmap.py" "$W/kernel.xo"
+# READONLY_MMAP=1: turn off the async_mmap channels a task never uses (tools/xo_readonly_mmap.py),
+# so their FIFOs are not floorplanned dies away from the adapter. Off by default: it did not make
+# Engram, LServe-long or the manual BM25 kernel routable (BM25 routed without it, not with it).
+[ -z "$READONLY_MMAP" ] || python3 "$ROOT/toolchain/tools/xo_readonly_mmap.py" "$W/kernel.xo"
 FP=${FLOORPLAN:-$R/floorplan_$KERNEL.json}  # per-kernel cell pre-assignments (FLOORPLAN=<file> overrides)
 [ -f "$FP" ] || FP=$R/floorplan_config.json
 cd "$W"
