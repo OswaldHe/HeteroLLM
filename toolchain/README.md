@@ -234,8 +234,15 @@ the dense unit). Three policies:
   is busy and the model says the dense unit finishes sooner, the dense worker
   routes queries itself.
 
-`StreamOps` binds the scheduler to stages and data. `lib::moe::TokenStream`
-does this for MoE. `tools/hl_stream.cpp` (`make stream`) calibrates the latency
+With `reuse`, the dense worker builds each back group by shared keys
+(`StreamOps::keys`, for MoE the resident experts a token selected): first the
+oldest routed query and the queries sharing its keys, then the keys most pooled
+queries share. A dense worker with nothing routed may also take the whole
+arrived backlog while the DF unit is busy. `StreamOps` binds the scheduler to
+stages and data. `lib::moe::TokenStream` does this for MoE. Its GPU FFN can be
+`ExpertFFN(grouped = true)` (`ffn="grouped"`), which reads each resident
+expert's weights once per call for every token that selected it. Its outputs
+are bitwise those of the per-pair kernel. `tools/hl_stream.cpp` (`make stream`) calibrates the latency
 models on the installed devices, times each policy for burst or Poisson
 arrivals, and checks every policy against one full dense batch.
 

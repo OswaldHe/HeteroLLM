@@ -2,115 +2,116 @@
  "pipeline": "moe",
  "system": "mi210+u55c",
  "bitstream": "kernels/moe/moe_router.xclbin",
- "tool": "tools/hl_stream --resident 32 --repeat 3 --arrival burst,poisson:50,poisson:100,poisson:150,poisson:300",
+ "tool": "tools/hl_stream --resident 32 --repeat 3 --arrival burst,poisson:50,poisson:100,poisson:150,poisson:300 --policies dense_only,dense_only+grouped,dynamic,dynamic+grouped+cap64,dynamic+grouped+reuse+cap64",
+ "note": "dense_only: GPU-only with the recorded per-pair expert FFN; +grouped: the expert-grouped FFN (ffn=grouped); dense_only+grouped is an ablation",
  "runs": [
   {
    "devices": {
     "dense": "hip",
     "df": "u55c"
    },
-   "full_batch_dense_us": 15988.479,
+   "full_batch_dense_us": 15569.035,
    "model": {
     "back": [
      [
       1.0,
-      216.599
+      216.778
      ],
      [
       2.0,
-      217.959
+      219.728
      ],
      [
       4.0,
-      581.037
+      565.027
      ],
      [
       8.0,
-      753.156
+      726.466
      ],
      [
       16.0,
-      1707.37
+      1635.11
      ],
      [
       32.0,
-      3279.661
+      3200.291
      ],
      [
       64.0,
-      7120.839
+      7007.507
      ],
      [
       128.0,
-      14538.947
+      14285.423
      ]
     ],
     "front_dense": [
      [
       1.0,
-      267.589
+      269.81899999999996
      ],
      [
       2.0,
-      289.038
+      289.989
      ],
      [
       4.0,
-      307.87799999999993
+      307.60799999999995
      ],
      [
       8.0,
-      338.49700000000007
+      330.697
      ],
      [
       16.0,
-      387.8580000000002
+      410.72800000000007
      ],
      [
       32.0,
-      519.2280000000001
+      459.297
      ],
      [
       64.0,
-      460.28800000000047
+      434.317
      ],
      [
       128.0,
-      574.2970000000005
+      554.8670000000002
      ]
     ],
     "front_df": [
      [
       1.0,
-      65.68
+      66.33
      ],
      [
       2.0,
-      73.329
+      73.42
      ],
      [
       4.0,
-      85.0
+      83.53
      ],
      [
       8.0,
-      116.499
+      115.089
      ],
      [
       16.0,
-      181.199
+      182.928
      ],
      [
       32.0,
-      354.388
+      355.427
      ],
      [
       64.0,
-      1923.129
+      1970.138
      ],
      [
       128.0,
-      3646.249
+      3799.967
      ]
     ]
    },
@@ -122,66 +123,125 @@
       {
        "apply_cap": 16,
        "back_calls": 1,
+       "back_ffn": "pairs",
        "front_groups": 1,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        15057.614,
-        28242.338,
-        15091.044
+        14797.449,
+        14760.29,
+        14824.129
        ],
-       "makespan_us": 15091.044,
-       "mean_latency_us": 15091.043999999996,
+       "makespan_us": 14797.449,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 14797.449000000019,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 15091.044,
-       "p99_latency_us": 15091.044,
+       "p50_latency_us": 14824.129,
+       "p99_latency_us": 14797.449,
        "policy": "dense_only",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
        "back_calls": 1,
+       "back_ffn": "grouped",
        "front_groups": 1,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        15074.183,
-        15055.704,
-        15066.744
+        7997.631,
+        7602.194,
+        7766.873
        ],
-       "makespan_us": 15066.744,
-       "mean_latency_us": 15066.743999999964,
+       "makespan_us": 7766.873,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 7766.873000000014,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 15066.744,
-       "p99_latency_us": 15066.744,
-       "policy": "static",
+       "p50_latency_us": 7766.873,
+       "p99_latency_us": 7766.873,
+       "policy": "dense_only+grouped",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 8,
-       "front_groups": 8,
-       "front_on_df": 128,
+       "back_calls": 2,
+       "back_ffn": "pairs",
+       "front_groups": 2,
+       "front_on_df": 16,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        15557.521,
-        15193.203,
-        15210.414
+        28040.479,
+        14952.229,
+        15021.108
        ],
-       "makespan_us": 15210.414,
-       "mean_latency_us": 8472.141249999995,
+       "makespan_us": 15021.108,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 13584.559249999991,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 7496.428,
-       "p99_latency_us": 15210.414,
+       "p50_latency_us": 13379.338,
+       "p99_latency_us": 15021.108,
        "policy": "dynamic",
        "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 2,
+       "back_ffn": "grouped",
+       "front_groups": 2,
+       "front_on_df": 16,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        8660.607,
+        8611.448,
+        8641.598
+       ],
+       "makespan_us": 8641.598,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 7616.576625000012,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 7470.145,
+       "p99_latency_us": 8641.598,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 2,
+       "back_ffn": "grouped",
+       "front_groups": 2,
+       "front_on_df": 16,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        8632.318,
+        8648.207,
+        8674.757
+       ],
+       "makespan_us": 8648.207,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 7621.655250000003,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 7477.975,
+       "p99_latency_us": 8648.207,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 128,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -193,66 +253,125 @@
       {
        "apply_cap": 16,
        "back_calls": 4,
+       "back_ffn": "pairs",
        "front_groups": 4,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        16711.035,
-        16504.636,
-        16427.986
+        16462.64,
+        16269.671,
+        16170.051
        ],
-       "makespan_us": 16504.636,
-       "mean_latency_us": 8898.437620698896,
+       "makespan_us": 16269.671,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 8709.036589448891,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 8136.348200951951,
-       "p99_latency_us": 13786.529597746667,
+       "p50_latency_us": 7911.277594814897,
+       "p99_latency_us": 13552.799452260922,
        "policy": "dense_only",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
        "back_calls": 5,
+       "back_ffn": "grouped",
        "front_groups": 5,
-       "front_on_df": 56,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        16533.625,
-        16441.906,
-        16368.237
+        10846.344,
+        10728.195,
+        10685.654
        ],
-       "makespan_us": 16441.906,
-       "mean_latency_us": 8535.943120698894,
+       "makespan_us": 10728.195,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 4125.399034761391,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 9968.183715456778,
-       "p99_latency_us": 13078.827005390913,
-       "policy": "static",
+       "p50_latency_us": 4087.748483791392,
+       "p99_latency_us": 6082.640181607588,
+       "policy": "dense_only+grouped",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 10,
-       "front_groups": 69,
+       "back_calls": 9,
+       "back_ffn": "pairs",
+       "front_groups": 66,
        "front_on_df": 128,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        15546.281,
-        15280.573,
-        15341.972
+        15101.878,
+        14984.059,
+        14976.998
        ],
-       "makespan_us": 15341.972,
-       "mean_latency_us": 5744.025636323891,
+       "makespan_us": 14984.059,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 5467.471737886393,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 6231.220595477926,
-       "p99_latency_us": 9772.384037957443,
+       "p50_latency_us": 5391.48071785552,
+       "p99_latency_us": 9541.465584121881,
        "policy": "dynamic",
        "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 6,
+       "back_ffn": "grouped",
+       "front_groups": 68,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        9372.633,
+        9305.294,
+        9395.822
+       ],
+       "makespan_us": 9372.633,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 3035.9117456988906,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 3240.281908541793,
+       "p99_latency_us": 5277.4098898645825,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 6,
+       "back_ffn": "grouped",
+       "front_groups": 65,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        9260.053,
+        8375.859,
+        9222.753
+       ],
+       "makespan_us": 9222.753,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2952.9144800738927,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 3169.370995309866,
+       "p99_latency_us": 5099.0308898645835,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 128,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -264,66 +383,125 @@
       {
        "apply_cap": 16,
        "back_calls": 7,
+       "back_ffn": "pairs",
        "front_groups": 7,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        17902.058,
-        17809.968,
-        17806.198
+        17599.423,
+        17477.984,
+        17393.664
        ],
-       "makespan_us": 17809.968,
-       "mean_latency_us": 5283.938616397785,
+       "makespan_us": 17477.984,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 5024.0523663977865,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 5629.769990619732,
-       "p99_latency_us": 9093.29763419411,
+       "p50_latency_us": 5254.591803442417,
+       "p99_latency_us": 8230.084779729164,
        "policy": "dense_only",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 8,
-       "front_groups": 8,
-       "front_on_df": 128,
+       "back_calls": 10,
+       "back_ffn": "grouped",
+       "front_groups": 10,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        17078.103,
-        16926.154,
-        16991.753
+        13924.125,
+        13739.057,
+        13796.246
        ],
-       "makespan_us": 16991.753,
-       "mean_latency_us": 4388.014600772782,
+       "makespan_us": 13796.246,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2293.104741397784,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 4743.54490597788,
-       "p99_latency_us": 7359.228634194111,
-       "policy": "static",
+       "p50_latency_us": 2359.3111317325456,
+       "p99_latency_us": 3443.5899383928536,
+       "policy": "dense_only+grouped",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
        "back_calls": 11,
-       "front_groups": 85,
+       "back_ffn": "pairs",
+       "front_groups": 87,
        "front_on_df": 128,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        15514.542,
-        15497.531,
-        15464.032
+        15196.567,
+        15089.778,
+        15136.947
        ],
-       "makespan_us": 15497.531,
-       "mean_latency_us": 2964.242327335284,
+       "makespan_us": 15136.947,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2831.6627882727826,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 3134.042430913558,
-       "p99_latency_us": 4473.373021101826,
+       "p50_latency_us": 2896.396982761892,
+       "p99_latency_us": 4558.620388339556,
        "policy": "dynamic",
        "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 21,
+       "back_ffn": "grouped",
+       "front_groups": 82,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        12903.841,
+        12909.671,
+        12859.651
+       ],
+       "makespan_us": 12903.841,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1161.398944522783,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 1127.0314416797937,
+       "p99_latency_us": 1897.4777635739745,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 22,
+       "back_ffn": "grouped",
+       "front_groups": 82,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        12870.332,
+        12943.231,
+        12898.371
+       ],
+       "makespan_us": 12898.371,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1125.8058038977827,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 1059.3174200726262,
+       "p99_latency_us": 1935.3231317325453,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 128,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -334,67 +512,126 @@
      "results": [
       {
        "apply_cap": 16,
-       "back_calls": 13,
-       "front_groups": 13,
+       "back_calls": 14,
+       "back_ffn": "pairs",
+       "front_groups": 14,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        20015.866,
-        19974.695,
-        19951.336
+        19708.019,
+        20094.777,
+        20049.558
        ],
-       "makespan_us": 19974.695,
-       "mean_latency_us": 2603.2260886591757,
+       "makespan_us": 20049.558,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2470.2329245966775,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 2641.1981416921976,
-       "p99_latency_us": 4159.732697598819,
+       "p50_latency_us": 2520.271740137545,
+       "p99_latency_us": 3820.343725625381,
        "policy": "dense_only",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 24,
-       "front_groups": 24,
+       "back_calls": 20,
+       "back_ffn": "grouped",
+       "front_groups": 20,
+       "front_on_df": 0,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        19173.403,
+        19197.823,
+        18996.995
+       ],
+       "makespan_us": 19173.403,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1584.6732995966775,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 1430.9438719399077,
+       "p99_latency_us": 2472.755793240007,
+       "policy": "dense_only+grouped",
+       "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 16,
+       "back_calls": 41,
+       "back_ffn": "pairs",
+       "front_groups": 95,
        "front_on_df": 128,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        19135.231,
-        18986.531,
-        18971.761
+        18559.747,
+        18567.037,
+        18554.056
        ],
-       "makespan_us": 18986.531,
-       "mean_latency_us": 1412.4982527216764,
+       "makespan_us": 18559.747,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 967.4984949091772,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 1365.289461302942,
-       "p99_latency_us": 2627.9873589668223,
-       "policy": "static",
+       "p50_latency_us": 859.2786141800352,
+       "p99_latency_us": 2200.9727655124034,
+       "policy": "dynamic",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
-       "apply_cap": 16,
-       "back_calls": 40,
+       "apply_cap": 64,
+       "back_calls": 50,
+       "back_ffn": "grouped",
        "front_groups": 97,
        "front_on_df": 128,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        18599.884,
-        18598.734,
-        18596.723
+        18397.168,
+        18387.788,
+        18383.077
        ],
-       "makespan_us": 18598.734,
-       "mean_latency_us": 1003.8568074091773,
+       "makespan_us": 18387.788,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 690.9750417841776,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 872.553114462806,
-       "p99_latency_us": 2229.2346975988194,
-       "policy": "dynamic",
+       "p50_latency_us": 643.6061096388621,
+       "p99_latency_us": 1734.0223714227704,
+       "policy": "dynamic+grouped+cap64",
        "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 49,
+       "back_ffn": "grouped",
+       "front_groups": 94,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        18398.518,
+        18396.448,
+        18403.588
+       ],
+       "makespan_us": 18398.518,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 710.4671980341773,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 657.0855415276856,
+       "p99_latency_us": 1746.2223714227712,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 128,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -406,66 +643,125 @@
       {
        "apply_cap": 16,
        "back_calls": 52,
+       "back_ffn": "pairs",
        "front_groups": 52,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        36708.141,
-        36695.34,
-        36716.64
+        36676.306,
+        36679.296,
+        36666.186
        ],
-       "makespan_us": 36708.141,
-       "mean_latency_us": 1070.3862945058554,
+       "makespan_us": 36676.306,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1070.5760366933546,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 1011.6992718752642,
-       "p99_latency_us": 2548.447742845543,
+       "p50_latency_us": 996.692290721925,
+       "p99_latency_us": 2624.9143676854455,
        "policy": "dense_only",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 84,
-       "front_groups": 84,
-       "front_on_df": 128,
+       "back_calls": 55,
+       "back_ffn": "grouped",
+       "front_groups": 55,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        36035.984,
-        36040.064,
-        36034.444
+        36425.308,
+        36433.328,
+        36401.568
        ],
-       "makespan_us": 36035.984,
-       "mean_latency_us": 603.0181773183551,
+       "makespan_us": 36425.308,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 998.3337163808546,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 487.02684752681307,
-       "p99_latency_us": 1901.9384512507622,
-       "policy": "static",
+       "p50_latency_us": 1001.476439487169,
+       "p99_latency_us": 2102.073742845543,
+       "policy": "dense_only+grouped",
        "queries": 128,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 93,
-       "front_groups": 107,
+       "back_calls": 92,
+       "back_ffn": "pairs",
+       "front_groups": 106,
        "front_on_df": 128,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        36030.545,
-        36029.524,
-        36031.644
+        36030.28,
+        36031.44,
+        36032.59
        ],
-       "makespan_us": 36030.545,
-       "mean_latency_us": 519.4134976308549,
+       "makespan_us": 36031.44,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 516.7614820058548,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 457.74407275138947,
-       "p99_latency_us": 1637.4717428455424,
+       "p50_latency_us": 457.45149545048844,
+       "p99_latency_us": 1636.8157428455415,
        "policy": "dynamic",
        "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 92,
+       "back_ffn": "grouped",
+       "front_groups": 106,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        36020.0,
+        36023.48,
+        36023.071
+       ],
+       "makespan_us": 36023.071,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 474.3284507558545,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 456.0938884493298,
+       "p99_latency_us": 1265.3187428455421,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 128,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 92,
+       "back_ffn": "grouped",
+       "front_groups": 106,
+       "front_on_df": 128,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        36017.3,
+        36020.331,
+        36020.26
+       ],
+       "makespan_us": 36020.26,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 476.5338413808546,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 456.6104955540104,
+       "p99_latency_us": 1253.9977428455422,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 128,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -480,132 +776,132 @@
     "dense": "hip",
     "df": "u55c"
    },
-   "full_batch_dense_us": 59494.044,
+   "full_batch_dense_us": 57517.609,
    "model": {
     "back": [
      [
       1.0,
-      223.389
+      215.539
      ],
      [
       2.0,
-      224.538
+      216.429
      ],
      [
       4.0,
-      575.097
+      564.597
      ],
      [
       8.0,
-      733.746
+      721.325
      ],
      [
       16.0,
-      1694.69
+      1627.14
      ],
      [
       32.0,
-      3280.941
+      3199.25
      ],
      [
       64.0,
-      7231.387
+      6987.688
      ],
      [
       128.0,
-      14842.964
+      14289.202
      ],
      [
       256.0,
-      29240.799
+      28188.249
      ],
      [
       512.0,
-      58001.833
+      56145.968
      ]
     ],
     "front_dense": [
      [
       1.0,
-      268.798
+      269.668
      ],
      [
       2.0,
-      290.279
+      292.91700000000003
      ],
      [
       4.0,
-      308.03700000000003
+      305.428
      ],
      [
       8.0,
-      341.3080000000001
+      334.99800000000005
      ],
      [
       16.0,
-      438.11799999999994
+      419.87799999999993
      ],
      [
       32.0,
-      514.337
+      458.3470000000002
      ],
      [
       64.0,
-      476.82800000000043
+      451.2569999999996
      ],
      [
       128.0,
-      534.1560000000009
+      13401.959
      ],
      [
       256.0,
-      769.1260000000002
+      823.8339999999989
      ],
      [
       512.0,
-      1153.8020000000033
+      1038.002999999997
      ]
     ],
     "front_df": [
      [
       1.0,
-      65.46
+      66.5
      ],
      [
       2.0,
-      71.959
+      72.85
      ],
      [
       4.0,
-      83.209
+      84.199
      ],
      [
       8.0,
-      114.059
+      115.089
      ],
      [
       16.0,
-      181.319
+      181.509
      ],
      [
       32.0,
-      359.748
+      359.388
      ],
      [
       64.0,
-      1727.68
+      1739.509
      ],
      [
       128.0,
-      3604.709
+      3656.888
      ],
      [
       256.0,
-      7079.579
+      7136.756
      ],
      [
       512.0,
-      14086.988
+      14179.213
      ]
     ]
    },
@@ -617,66 +913,125 @@
       {
        "apply_cap": 16,
        "back_calls": 1,
+       "back_ffn": "pairs",
        "front_groups": 1,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        59453.253,
-        59264.364,
-        59210.995
+        57396.18,
+        72639.457,
+        58860.08
        ],
-       "makespan_us": 59264.364,
-       "mean_latency_us": 59264.36400000005,
+       "makespan_us": 58860.08,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 58860.079999999245,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 59210.995,
-       "p99_latency_us": 59264.364,
+       "p50_latency_us": 58860.08,
+       "p99_latency_us": 58860.08,
        "policy": "dense_only",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
        "back_calls": 1,
+       "back_ffn": "grouped",
        "front_groups": 1,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        59172.375,
-        59240.095,
-        59165.206
+        17347.144,
+        16950.187,
+        17087.376
        ],
-       "makespan_us": 59172.375,
-       "mean_latency_us": 59172.375,
+       "makespan_us": 17087.376,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 17087.376000000117,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 59165.206,
-       "p99_latency_us": 59172.375,
-       "policy": "static",
+       "p50_latency_us": 17087.376,
+       "p99_latency_us": 17087.376,
+       "policy": "dense_only+grouped",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 32,
-       "front_groups": 32,
-       "front_on_df": 512,
+       "back_calls": 2,
+       "back_ffn": "pairs",
+       "front_groups": 2,
+       "front_on_df": 16,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        61436.623,
-        60943.205,
-        60616.627
+        58297.944,
+        57388.161,
+        57404.66
        ],
-       "makespan_us": 60943.205,
-       "mean_latency_us": 31650.133937499966,
+       "makespan_us": 57404.66,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 55787.128437499516,
        "ok": true,
-       "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 30639.701,
-       "p99_latency_us": 60943.205,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 55734.95,
+       "p99_latency_us": 57404.66,
        "policy": "dynamic",
        "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 2,
+       "back_ffn": "grouped",
+       "front_groups": 2,
+       "front_on_df": 16,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        18213.009,
+        18458.958,
+        18167.119
+       ],
+       "makespan_us": 18213.009,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 17049.372656250045,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 16959.396,
+       "p99_latency_us": 18213.009,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 2,
+       "back_ffn": "grouped",
+       "front_groups": 2,
+       "front_on_df": 16,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        18438.598,
+        18138.329,
+        18050.37
+       ],
+       "makespan_us": 18138.329,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 16978.722656249854,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 16843.368,
+       "p99_latency_us": 18138.329,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 512,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -687,67 +1042,126 @@
      "results": [
       {
        "apply_cap": 16,
-       "back_calls": 5,
-       "front_groups": 5,
+       "back_calls": 6,
+       "back_ffn": "pairs",
+       "front_groups": 6,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        62038.629,
-        62181.938,
-        61313.883
+        60328.872,
+        60485.881,
+        78008.824
        ],
-       "makespan_us": 62038.629,
-       "mean_latency_us": 32775.49911551764,
+       "makespan_us": 60485.881,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 31594.866170205125,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 38372.907338942256,
-       "p99_latency_us": 52609.614174539405,
+       "p50_latency_us": 52922.13577120885,
+       "p99_latency_us": 50873.85844852885,
        "policy": "dense_only",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 6,
-       "front_groups": 6,
-       "front_on_df": 46,
+       "back_calls": 8,
+       "back_ffn": "grouped",
+       "front_groups": 8,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        62315.477,
-        62149.969,
-        76337.686
+        35531.523,
+        34551.059,
+        35436.864
        ],
-       "makespan_us": 62315.477,
-       "mean_latency_us": 29403.736980752015,
+       "makespan_us": 35436.864,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 9865.779580361379,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 32196.10207617226,
-       "p99_latency_us": 45339.720985869106,
-       "policy": "static",
+       "p50_latency_us": 10390.258274056938,
+       "p99_latency_us": 17093.039252862145,
+       "policy": "dense_only+grouped",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 35,
+       "back_calls": 33,
+       "back_ffn": "pairs",
+       "front_groups": 264,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        59302.968,
+        58607.903,
+        58353.534
+       ],
+       "makespan_us": 58607.903,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 18266.409289345775,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 18777.009890226276,
+       "p99_latency_us": 33779.83376800053,
+       "policy": "dynamic",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 13,
+       "back_ffn": "grouped",
+       "front_groups": 271,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        28696.445,
+        28885.394,
+        28705.945
+       ],
+       "makespan_us": 28705.945,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 4694.223359658262,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 4457.5144821684335,
+       "p99_latency_us": 7359.602936913892,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 10,
+       "back_ffn": "grouped",
        "front_groups": 268,
        "front_on_df": 512,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        62293.757,
-        61107.354,
-        60882.646
+        30794.633,
+        31072.99,
+        30778.232
        ],
-       "makespan_us": 61107.354,
-       "mean_latency_us": 19522.947441689506,
+       "makespan_us": 30794.633,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 6079.218058877015,
        "ok": true,
        "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 19980.3159386974,
-       "p99_latency_us": 36179.49510069848,
-       "policy": "dynamic",
+       "p50_latency_us": 6263.280640801218,
+       "p99_latency_us": 9749.2228384394,
+       "policy": "dynamic+grouped+reuse+cap64",
        "queries": 512,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -759,66 +1173,125 @@
       {
        "apply_cap": 16,
        "back_calls": 11,
+       "back_ffn": "pairs",
        "front_groups": 11,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        65244.08,
-        64782.363,
-        64910.452
+        62873.837,
+        62398.749,
+        62628.498
        ],
-       "makespan_us": 64910.452,
-       "mean_latency_us": 13815.726691972786,
+       "makespan_us": 62628.498,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 12219.730815019646,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 14176.446931495968,
-       "p99_latency_us": 23872.89554083306,
+       "p50_latency_us": 13000.15159554161,
+       "p99_latency_us": 19809.377971738213,
        "policy": "dense_only",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 12,
-       "front_groups": 12,
-       "front_on_df": 106,
+       "back_calls": 37,
+       "back_ffn": "grouped",
+       "front_groups": 37,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        63939.277,
-        77158.99,
-        64309.656
+        52621.709,
+        52485.12,
+        52696.859
        ],
-       "makespan_us": 64309.656,
-       "mean_latency_us": 13202.739584550904,
+       "makespan_us": 52621.709,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2414.6942056446514,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 13774.358332153977,
-       "p99_latency_us": 24219.72611051101,
-       "policy": "static",
+       "p50_latency_us": 2345.4713992931975,
+       "p99_latency_us": 3911.1069790085767,
+       "policy": "dense_only+grouped",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
        "back_calls": 35,
+       "back_ffn": "pairs",
        "front_groups": 366,
        "front_on_df": 512,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        61191.754,
-        61049.565,
-        60808.726
+        76537.293,
+        58822.271,
+        58534.133
        ],
-       "makespan_us": 61049.565,
-       "mean_latency_us": 7482.745094316524,
+       "makespan_us": 58822.271,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 6402.531065019643,
        "ok": true,
        "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 8388.040127295346,
-       "p99_latency_us": 11773.045390532192,
+       "p50_latency_us": 6608.756044753936,
+       "p99_latency_us": 9696.242117502014,
        "policy": "dynamic",
        "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 91,
+       "back_ffn": "grouped",
+       "front_groups": 364,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        51112.048,
+        51122.168,
+        51155.708
+       ],
+       "makespan_us": 51122.168,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1178.409225175902,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 1165.5590208772373,
+       "p99_latency_us": 2044.4523952642303,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 89,
+       "back_ffn": "grouped",
+       "front_groups": 363,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        51148.037,
+        51162.108,
+        51118.019
+       ],
+       "makespan_us": 51148.037,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1171.423547441528,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 1173.7489744423874,
+       "p99_latency_us": 2023.2548983001689,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 512,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -829,67 +1302,126 @@
      "results": [
       {
        "apply_cap": 16,
-       "back_calls": 45,
-       "front_groups": 45,
+       "back_calls": 51,
+       "back_ffn": "pairs",
+       "front_groups": 51,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        77860.976,
-        77759.097,
-        77784.788
+        77654.366,
+        77747.866,
+        77700.806
        ],
-       "makespan_us": 77784.788,
-       "mean_latency_us": 3218.7761180373427,
+       "makespan_us": 77700.806,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 2796.381524287345,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 3101.9913474367095,
-       "p99_latency_us": 6345.586775261338,
+       "p50_latency_us": 2762.8637413821125,
+       "p99_latency_us": 5434.716635625475,
        "policy": "dense_only",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 37,
-       "front_groups": 37,
-       "front_on_df": 275,
+       "back_calls": 80,
+       "back_ffn": "grouped",
+       "front_groups": 80,
+       "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        76736.123,
-        76817.873,
-        84435.459
+        76733.771,
+        76669.523,
+        76776.492
        ],
-       "makespan_us": 76817.873,
-       "mean_latency_us": 1902.440416865472,
+       "makespan_us": 76733.771,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1541.4850047560965,
        "ok": true,
-       "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 3731.145676691205,
-       "p99_latency_us": 4255.135382541455,
-       "policy": "static",
+       "output_rel_err": 0.0,
+       "p50_latency_us": 1563.1870467748959,
+       "p99_latency_us": 2536.25211017943,
+       "policy": "dense_only+grouped",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 155,
-       "front_groups": 401,
+       "back_calls": 173,
+       "back_ffn": "pairs",
+       "front_groups": 407,
        "front_on_df": 512,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        76147.557,
-        76111.586,
-        76128.827
+        76005.267,
+        76070.196,
+        75987.607
        ],
-       "makespan_us": 76128.827,
-       "mean_latency_us": 1123.6408992873462,
+       "makespan_us": 76005.267,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 981.8335945998458,
        "ok": true,
        "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 1037.631016588352,
-       "p99_latency_us": 2370.615504322428,
+       "p50_latency_us": 890.3244661554418,
+       "p99_latency_us": 2169.9679859295993,
        "policy": "dynamic",
        "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 215,
+       "back_ffn": "grouped",
+       "front_groups": 405,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        75895.807,
+        75895.747,
+        75890.247
+       ],
+       "makespan_us": 75895.747,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 702.0865848342214,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 663.6943040016922,
+       "p99_latency_us": 1477.0424008357004,
+       "policy": "dynamic+grouped+cap64",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 216,
+       "back_ffn": "grouped",
+       "front_groups": 403,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        75892.208,
+        75892.848,
+        75894.506
+       ],
+       "makespan_us": 75892.848,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 697.5169637404704,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 666.885106254631,
+       "p99_latency_us": 1458.4646057511127,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 512,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }
@@ -900,67 +1432,126 @@
      "results": [
       {
        "apply_cap": 16,
-       "back_calls": 215,
-       "front_groups": 215,
+       "back_calls": 216,
+       "back_ffn": "pairs",
+       "front_groups": 216,
        "front_on_df": 0,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        151772.696,
-        151791.016,
-        151810.736
+        151818.764,
+        151825.284,
+        151826.464
        ],
-       "makespan_us": 151791.016,
-       "mean_latency_us": 1110.085704824692,
+       "makespan_us": 151825.284,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 1069.263527090317,
        "ok": true,
        "output_rel_err": 0.0,
-       "p50_latency_us": 1060.0605864800127,
-       "p99_latency_us": 2261.437175363433,
+       "p50_latency_us": 1011.4075115837186,
+       "p99_latency_us": 2267.3153528120165,
        "policy": "dense_only",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
        "apply_cap": 16,
-       "back_calls": 326,
-       "front_groups": 326,
+       "back_calls": 232,
+       "back_ffn": "grouped",
+       "front_groups": 232,
+       "front_on_df": 0,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        151813.905,
+        151878.104,
+        151864.203
+       ],
+       "makespan_us": 151864.203,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 975.383829824691,
+       "ok": true,
+       "output_rel_err": 0.0,
+       "p50_latency_us": 947.3494818926738,
+       "p99_latency_us": 1822.6660919276183,
+       "policy": "dense_only+grouped",
+       "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 16,
+       "back_calls": 321,
+       "back_ffn": "pairs",
+       "front_groups": 429,
        "front_on_df": 512,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        151474.288,
-        158966.214,
-        151469.108
+        151464.776,
+        151461.266,
+        151472.496
        ],
-       "makespan_us": 151474.288,
-       "mean_latency_us": 607.3995915434418,
+       "makespan_us": 151464.776,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 487.1568376371916,
        "ok": true,
        "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 540.656562803546,
-       "p99_latency_us": 1981.7123676854444,
-       "policy": "static",
+       "p50_latency_us": 490.6090794138363,
+       "p99_latency_us": 1268.8823885983293,
+       "policy": "dynamic",
        "queries": 512,
+       "reuse": false,
        "route_cap": 16,
        "steal": true
       },
       {
-       "apply_cap": 16,
-       "back_calls": 377,
+       "apply_cap": 64,
+       "back_calls": 385,
+       "back_ffn": "grouped",
        "front_groups": 446,
        "front_on_df": 512,
        "ids_match": 1.0,
        "makespan_runs_us": [
-        151460.268,
-        151465.208,
-        151459.658
+        151443.116,
+        151446.776,
+        151446.526
        ],
-       "makespan_us": 151460.268,
-       "mean_latency_us": 505.2779958403162,
+       "makespan_us": 151446.526,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 455.75109154344204,
        "ok": true,
        "output_rel_err": 6.851204311545088e-08,
-       "p50_latency_us": 465.15898178712814,
-       "p99_latency_us": 1345.8333885983157,
-       "policy": "dynamic",
+       "p50_latency_us": 442.43743531414657,
+       "p99_latency_us": 1063.7333885983244,
+       "policy": "dynamic+grouped+cap64",
        "queries": 512,
+       "reuse": false,
+       "route_cap": 16,
+       "steal": true
+      },
+      {
+       "apply_cap": 64,
+       "back_calls": 383,
+       "back_ffn": "grouped",
+       "front_groups": 446,
+       "front_on_df": 512,
+       "ids_match": 1.0,
+       "makespan_runs_us": [
+        151447.606,
+        151442.646,
+        151442.656
+       ],
+       "makespan_us": 151442.656,
+       "max_wait_us": 0.0,
+       "mean_latency_us": 457.513501699692,
+       "ok": true,
+       "output_rel_err": 6.851204311545088e-08,
+       "p50_latency_us": 450.52488118979454,
+       "p99_latency_us": 1079.8729436209906,
+       "policy": "dynamic+grouped+reuse+cap64",
+       "queries": 512,
+       "reuse": true,
        "route_cap": 16,
        "steal": true
       }

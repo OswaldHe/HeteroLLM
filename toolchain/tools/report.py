@@ -165,26 +165,29 @@ def best_variants(results):
 
 def stream_table(name="moe"):
     """Token-stream runs on the board (tools/hl_stream: tokens of independent requests arriving
-    over time; GPU-only continuous batching against the static per-group mapping and the dynamic
-    policy, which overlaps the FPGA front stages with the GPU back stage)."""
+    over time). GPU-only continuous batching with the recorded expert FFN, against HeteroLLM's
+    dynamic policy (FPGA router concurrent with the GPU FFNs) with the recorded FFN and with the
+    expert-grouped FFN; GPU-only with the grouped FFN is an ablation."""
     path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
     if not os.path.exists(path):
         return []
     with open(path) as fh:
         runs = json.load(fh)["runs"]
+    cols = [("dense_only", "GPU-only"), ("dynamic", "dynamic"), ("dynamic+grouped+cap64", "dynamic + grouped FFN"),
+            ("dense_only+grouped", "GPU-only + grouped FFN (ablation)")]
     out = ["", f"{name} token stream (board): makespan / mean token latency",
-           "| tokens | arrival | GPU-only | static | dynamic | dynamic speedup | latency reduction | checked |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+           "| tokens | arrival | " + " | ".join(c for _, c in cols) + " | speedup (grouped) | latency reduction (grouped) | checked |",
+           "| --- | --- | " + " | ".join("---" for _ in cols) + " | --- | --- | --- |"]
     for run in runs:
         for sc in run["scenarios"]:
             r = {x["policy"]: x for x in sc["results"]}
-            if "dense_only" not in r or "dynamic" not in r:
+            if "dense_only" not in r:
                 continue
-            g, d, st = r["dense_only"], r["dynamic"], r.get("static")
-            fmt = lambda x: f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms"
+            fmt = lambda x: f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms" if x else "-"
+            g, d = r["dense_only"], r.get("dynamic+grouped+cap64") or r.get("dynamic")
             ok = all(x.get("ok") for x in sc["results"])
-            out.append(f"| {run['tokens']} | {sc['arrival']} | {fmt(g)} | {fmt(st) if st else '-'} | {fmt(d)} | "
-                       f"{g['makespan_us'] / d['makespan_us']:.2f}x | {g['mean_latency_us'] / d['mean_latency_us']:.2f}x | "
+            out.append(f"| {run['tokens']} | {sc['arrival']} | " + " | ".join(fmt(r.get(k)) for k, _ in cols) +
+                       f" | {g['makespan_us'] / d['makespan_us']:.2f}x | {g['mean_latency_us'] / d['mean_latency_us']:.2f}x | "
                        f"{'ok' if ok else 'FAILED'} |")
     return out
 

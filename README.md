@@ -152,10 +152,16 @@ the board:
 - **Dynamic:** the FPGA routes arrived tokens while the GPU runs the expert
   FFNs of earlier groups.
 
+Modifiers on a policy name change it. `+grouped` uses the expert-grouped FFN,
+and `+reuse` builds GPU groups by shared experts. `+cap64` caps a GPU group at
+64 tokens, and `+wait500` holds a small group for up to 500 µs while more
+tokens are routed. An example: `--policies dense_only,dynamic+grouped+cap64`.
+
 ```bash
 make HIP=1 TAPA=1 stream
 HETEROLLM_XRT_DEVICE=<n> ./build-hip-tapa/hl_stream --tokens 128 --resident 32 \
-    --bitstream $PWD/../kernels/moe/moe_router.xclbin --arrival burst,poisson:100 --out moe_stream.json
+    --bitstream $PWD/../kernels/moe/moe_router.xclbin --arrival burst,poisson:100 \
+    --policies dense_only,dynamic+grouped+cap64 --out moe_stream.json
 ```
 
 `--arrival` takes a burst (every token at once) or a Poisson stream with the
@@ -257,28 +263,38 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 
 The rows below come from `hl_stream` on the board, with 32 resident experts. Each
 cell gives the time for all tokens to finish (makespan) and the mean latency
-per token, from arrival to output. The dynamic policy routes groups of up to
-16 tokens on the FPGA. Every policy's outputs match one full GPU batch.
+per token, from arrival to output. Every policy's outputs match one full GPU
+batch, with identical expert selections.
+- **GPU-only:** continuous batching with the recorded GPU kernels.
+- **HeteroLLM:** the FPGA routes up to 16 arrived tokens at a time while the
+  GPU runs the expert FFNs of tokens routed earlier, in groups of up to 64.
+  The GPU uses the expert-grouped FFN (`ffn="grouped"`). It reads each expert's
+  weights (88 MB) once for all the group's tokens that selected it. The recorded
+  FFN reads them once per (token, expert) pair. The routing is known as soon
+  as a token arrives, so the scheduler can group tokens by shared experts. When
+  a burst arrives while the FPGA is busy, the GPU routes the backlog itself.
 
-| Tokens | Arrival | GPU-only | HeteroLLM (dynamic) | Makespan speedup | Mean latency reduction |
+| Tokens | Arrival | GPU-only | HeteroLLM | Makespan speedup | Mean latency reduction |
 | --- | --- | --- | --- | --- | --- |
-| 128 | burst | 15.1 / 15.1 ms | 15.2 / 8.5 ms | 0.99x | 1.78x |
-| | Poisson, 50 µs gap | 16.5 / 8.9 ms | 15.3 / 5.7 ms | 1.08x | 1.55x |
-| | Poisson, 100 µs | 17.8 / 5.3 ms | 15.5 / 3.0 ms | 1.15x | 1.78x |
-| | Poisson, 150 µs | 20.0 / 2.6 ms | 18.6 / 1.0 ms | 1.07x | 2.59x |
-| | Poisson, 300 µs | 36.7 / 1.07 ms | 36.0 / 0.52 ms | 1.02x | 2.06x |
-| 512 | burst | 59.3 / 59.3 ms | 60.9 / 31.7 ms | 0.97x | 1.87x |
-| | Poisson, 50 µs | 62.0 / 32.8 ms | 61.1 / 19.5 ms | 1.02x | 1.68x |
-| | Poisson, 100 µs | 64.9 / 13.8 ms | 61.0 / 7.5 ms | 1.06x | 1.85x |
-| | Poisson, 150 µs | 77.8 / 3.2 ms | 76.1 / 1.1 ms | 1.02x | 2.86x |
-| | Poisson, 300 µs | 151.8 / 1.11 ms | 151.5 / 0.51 ms | 1.00x | 2.20x |
+| 128 | burst | 14.8 / 14.8 ms | 8.6 / 7.6 ms | 1.71x | 1.94x |
+| | Poisson, 50 µs gap | 16.3 / 8.7 ms | 9.4 / 3.0 ms | 1.74x | 2.87x |
+| | Poisson, 100 µs | 17.5 / 5.0 ms | 12.9 / 1.16 ms | 1.35x | 4.33x |
+| | Poisson, 150 µs | 20.0 / 2.5 ms | 18.4 / 0.69 ms | 1.09x | 3.57x |
+| | Poisson, 300 µs | 36.7 / 1.07 ms | 36.0 / 0.47 ms | 1.02x | 2.26x |
+| 512 | burst | 58.9 / 58.9 ms | 18.2 / 17.1 ms | 3.23x | 3.45x |
+| | Poisson, 50 µs | 60.5 / 31.6 ms | 28.7 / 4.7 ms | 2.11x | 6.73x |
+| | Poisson, 100 µs | 62.6 / 12.2 ms | 51.1 / 1.18 ms | 1.23x | 10.37x |
+| | Poisson, 150 µs | 77.7 / 2.8 ms | 75.9 / 0.70 ms | 1.02x | 3.98x |
+| | Poisson, 300 µs | 151.8 / 1.07 ms | 151.5 / 0.46 ms | 1.00x | 2.35x |
 
-The expert FFNs are about 95% of the work and cost the same per token in any
-group. Overlapping the router with them therefore shortens the makespan by at
-most 15%. Latency improves more, because a token finishes with its own group
-instead of with the whole batch. For a burst, one large GPU batch has the
-shortest makespan.
-
+Most of the makespan gain comes from the grouped FFN; at light load the
+makespan is set by the arrivals. Suppose the GPU-only baseline also runs the
+grouped FFN (`tools/report.py` prints this ablation):
+- With Poisson arrivals, HeteroLLM still cuts the mean latency 1.3–2.3x and
+  the makespan by up to 1.23x. Its tokens are routed off the GPU as they
+  arrive, and the GPU starts each group sooner.
+- For a burst, one GPU batch of every token shares experts most and is
+  6–11% faster.
 ## Building FPGA Kernels
 
 Board-free flows run as batch jobs from the repo root:
