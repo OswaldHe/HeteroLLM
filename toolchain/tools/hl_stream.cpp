@@ -131,13 +131,15 @@ int main(int argc, char** argv) {
         for (Location l : {Location::DENSE, Location::DF})
             if (!table.resident_on(l)) table.copy(table.residency().front(), l, "stream:table");
         TokenStream ts(tokens, table, bank, src.stages().at(1), alt.stages().at(1), src.stages().at(2));
+        auto grouped_ffn = std::make_shared<lib::moe::ExpertFFN>(true);
         rt::StreamOps ops = ts.ops();
 
         // Warm-up (host clocks, kernels, resident router keys), then per-size latency models.
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
         while (std::chrono::steady_clock::now() < until) {
             ops.dense({0});
-            ops.back({ops.front_df({0})});
+            ops.front_df({0});
+            ops.back({0});
         }
         rt::StreamPolicy model;
         for (size_t n = 1; n <= N; n *= 2) {
@@ -146,9 +148,8 @@ int main(int argc, char** argv) {
             std::vector<double> df, back, dense;
             const int reps = n <= 32 ? 5 : 2;
             for (int r = 0; r < reps; ++r) {
-                size_t h = 0;
-                df.push_back(time_us([&] { h = ops.front_df(q); }));
-                back.push_back(time_us([&] { ops.back({h}); }));
+                df.push_back(time_us([&] { ops.front_df(q); }));
+                back.push_back(time_us([&] { ops.back(q); }));
                 dense.push_back(time_us([&] { ops.dense(q); }));
             }
             const double nd = static_cast<double>(n);
@@ -190,11 +191,28 @@ int main(int argc, char** argv) {
             sc["arrival"] = spec;
             sc["results"] = nlohmann::json::array();
             for (const std::string& name : split(a.policies)) {
+                // policy[+grouped][+reuse][+cap<n>][+wait<us>]: grouped = the expert-grouped FFN for
+                // DF-routed tokens, reuse = back groups by shared resident experts
                 rt::StreamPolicy pol = model;
-                pol.kind = rt::StreamPolicy::kind_from(name);
+                std::vector<std::string> mods;
+                for (size_t p0 = 0; p0 <= name.size();) {
+                    const size_t e2 = std::min(name.find('+', p0), name.size());
+                    mods.push_back(name.substr(p0, e2 - p0));
+                    p0 = e2 + 1;
+                }
+                pol.kind = rt::StreamPolicy::kind_from(mods[0]);
                 pol.route_cap = a.route_cap;
                 pol.apply_cap = a.apply_cap;
                 pol.steal = a.steal;
+                bool grouped = false;
+                for (size_t m = 1; m < mods.size(); ++m) {
+                    if (mods[m] == "grouped") grouped = true;
+                    else if (mods[m] == "reuse") pol.reuse = true;
+                    else if (mods[m].rfind("cap", 0) == 0) pol.apply_cap = std::stoul(mods[m].substr(3));
+                    else if (mods[m].rfind("wait", 0) == 0) pol.max_wait_us = std::stod(mods[m].substr(4));
+                    else throw std::invalid_argument("unknown policy modifier " + mods[m]);
+                }
+                ts.set_back_ffn(grouped ? std::static_pointer_cast<BaseStage>(grouped_ffn) : src.stages().at(2));
                 if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
                 std::vector<double> mk, mean, p99;
                 nlohmann::json last;
@@ -228,7 +246,11 @@ int main(int argc, char** argv) {
                 last["route_cap"] = pol.route_cap;
                 last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.route_cap;
                 last["steal"] = pol.steal;
-                std::printf("%-10s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
+                last["policy"] = name;
+                last["reuse"] = pol.reuse;
+                last["max_wait_us"] = pol.max_wait_us;
+                last["back_ffn"] = grouped ? "grouped" : "pairs";
+                std::printf("%-24s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
                             "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
                             name.c_str(), N, spec.c_str(), median(mk), median(mean), median(p99),
                             last["front_on_df"].dump().c_str(), N, err, ids_match, pass ? "ok" : "CHECK FAILED");

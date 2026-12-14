@@ -179,6 +179,8 @@ class TokenStream {
 public:
     TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBank& bank, std::shared_ptr<BaseStage> router_df,
                 std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn);
+    /// The FFN stage of DF-routed queries (default: ffn), e.g. ExpertFFN(grouped = true).
+    void set_back_ffn(std::shared_ptr<BaseStage> ffn);
     runtime::StreamOps ops();
     /// Forget the results of the previous run.
     void clear();
@@ -198,18 +200,21 @@ private:
     /// per-call allocation); release_ hands it back.
     std::shared_ptr<TokenBatch> rows_(const std::vector<size_t>& q, Location l);
     void release_(std::shared_ptr<TokenBatch> x, Location l);
-    size_t front_df_(const std::vector<size_t>& q);
-    void back_(const std::vector<size_t>& handles);
+    void front_df_(const std::vector<size_t>& q);
+    void back_(const std::vector<size_t>& q);
     void dense_(const std::vector<size_t>& q);
+    std::vector<int> keys_(size_t q) const;  ///< resident experts query q selected (DF-routed)
 
-    size_t N_, H_;
+    size_t N_, H_, k_ = 0;
     std::vector<int16_t> x_;  ///< [N, H] int16 hidden states
     float x_scale_;
     RouterTable& table_;
     ExpertBank& bank_;
-    std::shared_ptr<BaseStage> router_df_, router_dense_, ffn_;
+    std::shared_ptr<BaseStage> router_df_, router_dense_, ffn_, back_ffn_;
+    std::vector<char> resident_;      ///< global expert id -> resident
+    std::vector<int32_t> ids_;        ///< [N, k] DF routing results
+    std::vector<float> w_;            ///< [N, k]
     std::mutex mu_;
-    std::vector<std::pair<std::vector<size_t>, std::shared_ptr<ExpertSel>>> routed_;  ///< DF front results by handle
     std::vector<Done> done_;
     std::map<std::pair<int, size_t>, std::vector<std::shared_ptr<TokenBatch>>> pool_;  ///< (location, tokens)
 };

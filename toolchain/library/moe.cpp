@@ -245,10 +245,17 @@ TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBan
                          std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn)
     : N_(tokens.tokens()), H_(tokens.dim(1)), x_(tokens.field_to_vector<int16_t>(1)),
       x_scale_(tokens.field_to_vector<float>(2).at(0)), table_(table), bank_(bank), router_df_(std::move(router_df)),
-      router_dense_(std::move(router_dense)), ffn_(std::move(ffn)) {
+      router_dense_(std::move(router_dense)), ffn_(std::move(ffn)), back_ffn_(ffn_) {
     if (router_df_) router_df_->set_device(Location::DF);
     if (router_dense_) router_dense_->set_device(Location::DENSE);
     ffn_->set_device(Location::DENSE);
+    resident_.assign(bank.experts(), 0);
+    for (int32_t e : bank.field_to_vector<int32_t>(3)) resident_.at(static_cast<size_t>(e)) = 1;
+}
+
+void TokenStream::set_back_ffn(std::shared_ptr<BaseStage> ffn) {
+    back_ffn_ = std::move(ffn);
+    back_ffn_->set_device(Location::DENSE);
 }
 
 std::shared_ptr<TokenBatch> TokenStream::rows_(const std::vector<size_t>& q, Location l) {
@@ -279,7 +286,7 @@ void TokenStream::release_(std::shared_ptr<TokenBatch> x, Location l) {
     pool_[{static_cast<int>(l), x->tokens()}].push_back(std::move(x));
 }
 
-size_t TokenStream::front_df_(const std::vector<size_t>& q) {
+void TokenStream::front_df_(const std::vector<size_t>& q) {
     StreamPhases ph("front_df");
     auto x = rows_(q, Location::DF);
     auto sel = std::make_shared<ExpertSel>();
@@ -287,40 +294,52 @@ size_t TokenStream::front_df_(const std::vector<size_t>& q) {
     run_stage(*router_df_, {&table_, x.get()}, {sel.get()});
     ph.mark("router");
     release_(std::move(x), Location::DF);
+    const size_t k = sel->dim(1);
+    std::vector<int32_t> ids(q.size() * k);
+    std::vector<float> w(q.size() * k);
+    sel->read_field_to_host(0, ids.data());
+    sel->read_field_to_host(1, w.data());
     std::lock_guard<std::mutex> g(mu_);
-    routed_.emplace_back(q, sel);
-    return routed_.size() - 1;
+    if (k_ != k) {
+        k_ = k;
+        ids_.assign(N_ * k, -1);
+        w_.assign(N_ * k, 0.0f);
+    }
+    for (size_t i = 0; i < q.size(); ++i) {
+        std::copy_n(ids.begin() + static_cast<long>(i * k), k, ids_.begin() + static_cast<long>(q[i] * k));
+        std::copy_n(w.begin() + static_cast<long>(i * k), k, w_.begin() + static_cast<long>(q[i] * k));
+    }
 }
 
-void TokenStream::back_(const std::vector<size_t>& handles) {
+std::vector<int> TokenStream::keys_(size_t q) const {
+    std::vector<int> ks;
+    for (size_t j = 0; j < k_; ++j) {
+        const int32_t e = ids_[q * k_ + j];
+        if (e >= 0 && resident_.at(static_cast<size_t>(e))) ks.push_back(e);
+    }
+    return ks;
+}
+
+void TokenStream::back_(const std::vector<size_t>& q) {
     StreamPhases ph("back");
-    std::vector<size_t> q;
-    std::vector<int32_t> ids;
-    std::vector<float> w;
-    size_t k = 0;
-    for (size_t h : handles) {
-        std::pair<std::vector<size_t>, std::shared_ptr<ExpertSel>> r;
-        {
-            std::lock_guard<std::mutex> g(mu_);
-            r = routed_.at(h);
+    std::vector<int32_t> ids(q.size() * k_);
+    std::vector<float> w(q.size() * k_);
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        for (size_t i = 0; i < q.size(); ++i) {
+            std::copy_n(ids_.begin() + static_cast<long>(q[i] * k_), k_, ids.begin() + static_cast<long>(i * k_));
+            std::copy_n(w_.begin() + static_cast<long>(q[i] * k_), k_, w.begin() + static_cast<long>(i * k_));
         }
-        k = r.second->dim(1);
-        const size_t n = r.first.size(), off = ids.size();
-        ids.resize(off + n * k);
-        w.resize(off + n * k);
-        r.second->read_field_to_host(0, ids.data() + off);
-        r.second->read_field_to_host(1, w.data() + off);
-        q.insert(q.end(), r.first.begin(), r.first.end());
     }
     ph.mark("gather");
     auto x = rows_(q, Location::DENSE);
     ph.mark("rows");
     auto sel = std::make_shared<ExpertSel>();
-    sel->assign(ids, {q.size(), k}, Location::DENSE);
-    sel->assign_field<float>(1, w, {q.size(), k}, Location::DENSE);
+    sel->assign(ids, {q.size(), k_}, Location::DENSE);
+    sel->assign_field<float>(1, w, {q.size(), k_}, Location::DENSE);
     ph.mark("sel");
     auto out = std::make_shared<MoEOutput>();
-    run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    run_stage(*back_ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
     ph.mark("ffn");
     {
         std::lock_guard<std::mutex> g(mu_);
@@ -343,15 +362,17 @@ void TokenStream::dense_(const std::vector<size_t>& q) {
 
 runtime::StreamOps TokenStream::ops() {
     runtime::StreamOps o;
-    if (router_df_) o.front_df = [this](const std::vector<size_t>& q) { return front_df_(q); };
-    o.back = [this](const std::vector<size_t>& h) { back_(h); };
+    if (router_df_) o.front_df = [this](const std::vector<size_t>& q) { front_df_(q); };
+    o.back = [this](const std::vector<size_t>& q) { back_(q); };
     if (router_dense_) o.dense = [this](const std::vector<size_t>& q) { dense_(q); };
+    o.keys = [this](size_t q) { return keys_(q); };
     return o;
 }
 
 void TokenStream::clear() {
     std::lock_guard<std::mutex> g(mu_);
-    routed_.clear();
+    std::fill(ids_.begin(), ids_.end(), -1);
+    std::fill(w_.begin(), w_.end(), 0.0f);
     done_.clear();
 }
 

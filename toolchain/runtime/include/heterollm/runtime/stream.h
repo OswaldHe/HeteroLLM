@@ -18,8 +18,9 @@
  *               stages; the units never run at the same time.
  *   DYNAMIC     two workers. The DF worker runs the front stages of arrived
  *               queries (at most route_cap per call) while the dense worker
- *               runs the back stage of groups routed earlier (whole routed
- *               groups, at most apply_cap queries). When the dense worker has
+ *               runs the back stage of queries routed earlier (at most
+ *               apply_cap per call: in routing order, or with reuse grouped by
+ *               the memory they read, StreamOps::keys). When the dense worker has
  *               nothing routed and the DF worker is busy, it routes arrived
  *               queries itself if the model says it finishes them sooner than
  *               the DF unit would (steal).
@@ -40,6 +41,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
@@ -89,9 +91,15 @@ struct StreamPolicy {
     enum class Kind { DENSE_ONLY, STATIC, DYNAMIC };
     Kind kind = Kind::DYNAMIC;
     size_t route_cap = 16;  ///< queries per DF front call (DYNAMIC)
-    size_t apply_cap = 0;   ///< queries per back call (DYNAMIC; whole routed groups, at least one); 0: route_cap
+    size_t apply_cap = 0;   ///< queries per back call (DYNAMIC); 0: route_cap
     size_t dense_cap = 0;   ///< queries per group of DENSE_ONLY / STATIC / stolen work; 0: every arrived query
     bool steal = true;      ///< DYNAMIC: the dense worker may run front stages
+    /// DYNAMIC: back groups by shared keys (StreamOps::keys, e.g. the experts a token selected)
+    /// instead of routing order; the oldest routed query is always in the group.
+    bool reuse = false;
+    /// DYNAMIC + reuse: a back group smaller than apply_cap waits up to this long after its
+    /// oldest query was routed while more queries are still to be routed (a fuller group shares more).
+    double max_wait_us = 0.0;
     double transfer_us = 0.0;  ///< model: cost of moving a DF front result to the dense unit
     BatchLatency front_df, front_dense, back;  ///< latency models (us per group of n)
 
@@ -158,12 +166,15 @@ struct StreamResult {
 
 /// The pipeline-specific work the scheduler drives (an adapter binds it to stages and data).
 struct StreamOps {
-    /// Front stages of queries q on the DF unit; returns a handle to their results.
-    std::function<size_t(const std::vector<size_t>& q)> front_df;
-    /// Back stage on the dense unit for the queries of the DF front handles h.
-    std::function<void(const std::vector<size_t>& h)> back;
+    /// Front stages of queries q on the DF unit; the adapter keeps their results per query.
+    std::function<void(const std::vector<size_t>& q)> front_df;
+    /// Back stage on the dense unit for queries q, whose front stages ran on the DF unit.
+    std::function<void(const std::vector<size_t>& q)> back;
     /// Front and back stages of queries q on the dense unit.
     std::function<void(const std::vector<size_t>& q)> dense;
+    /// Optional (StreamPolicy::reuse): the items of memory query q's back stage reads (e.g. the
+    /// experts it selected), known once its front stages ran.
+    std::function<std::vector<int>(size_t q)> keys;
 };
 
 namespace detail {
@@ -219,9 +230,9 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
             g.front = df ? Location::DF : Location::DENSE;
             g.front_start = clk.now();
             if (df) {
-                const size_t h = ops.front_df(g.queries);
+                ops.front_df(g.queries);
                 g.front_end = g.back_start = clk.now();
-                ops.back({h});
+                ops.back(g.queries);
             } else {
                 ops.dense(g.queries);
                 g.front_end = g.back_start = g.front_start;
@@ -239,21 +250,62 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
     const size_t apply_cap = pol.apply_cap ? pol.apply_cap : std::max<size_t>(pol.route_cap, 1);
     std::mutex mu;
     std::condition_variable cv;
-    size_t next = 0;           // first query whose front stages are not claimed
+    size_t next = 0;            // first query whose front stages are not claimed
     double df_busy_until = -1;  // model estimate of the DF worker's current call end (-1: idle)
-    struct Routed {
-        size_t handle;
-        size_t group;  // index in res.groups
-    };
-    std::deque<Routed> routed;
+    std::vector<size_t> pool;   // routed queries waiting for their back stage, in routing order
+    std::vector<double> routed_at(N, 0.0);
+    std::vector<std::vector<int>> qkeys(N);
+    std::vector<double> back_start(N, 0.0);
     size_t applied = 0;  // queries whose back stage finished
     std::exception_ptr err;
+    const bool by_keys = pol.reuse && static_cast<bool>(ops.keys);
 
     auto fail = [&](std::exception_ptr e) {
         std::lock_guard<std::mutex> g(mu);
         if (!err) err = e;
         next = N;
         cv.notify_all();
+    };
+
+    // The next back group: the first apply_cap routed queries, or (reuse) the oldest query with
+    // the queries sharing its keys, then the keys most queries share; keyless queries ride along.
+    auto pick = [&]() {
+        std::vector<size_t> q;
+        if (!by_keys) {
+            const size_t n = std::min(apply_cap, pool.size());
+            q.assign(pool.begin(), pool.begin() + static_cast<long>(n));
+            pool.erase(pool.begin(), pool.begin() + static_cast<long>(n));
+            return q;
+        }
+        std::map<int, std::vector<size_t>> by;
+        std::vector<char> taken(pool.size(), 0);
+        for (size_t i = 0; i < pool.size(); ++i)
+            for (int k : qkeys[pool[i]]) by[k].push_back(i);
+        auto take = [&](size_t i) {
+            if (!taken[i] && q.size() < apply_cap) taken[i] = 1, q.push_back(pool[i]);
+        };
+        take(0);
+        for (int k : qkeys[pool[0]])
+            for (size_t i : by[k]) take(i);
+        while (q.size() < apply_cap) {
+            int best = 0;
+            size_t best_n = 0;
+            for (const auto& [k, v] : by) {
+                size_t n = 0;
+                for (size_t i : v) n += !taken[i];
+                if (n > best_n) best_n = n, best = k;
+            }
+            if (!best_n) break;
+            for (size_t i : by[best]) take(i);
+        }
+        for (size_t i = 0; i < pool.size(); ++i)
+            if (qkeys[pool[i]].empty() && !taken[i]) taken[i] = 1, q.push_back(pool[i]);  // nothing to read
+        std::vector<size_t> rest;
+        for (size_t i = 0; i < pool.size(); ++i)
+            if (!taken[i]) rest.push_back(pool[i]);
+        pool.swap(rest);
+        std::sort(q.begin(), q.end());
+        return q;
     };
 
     std::thread df_worker([&] {
@@ -275,12 +327,19 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
                 const size_t gi = res.groups.size();
                 res.groups.push_back(g);
                 lk.unlock();
-                const size_t h = ops.front_df(g.queries);
+                ops.front_df(g.queries);
+                std::vector<std::vector<int>> ks;
+                if (by_keys)
+                    for (size_t q : g.queries) ks.push_back(ops.keys(q));
                 const double t = clk.now();
                 lk.lock();
                 res.groups[gi].front_end = t;
                 df_busy_until = -1;
-                routed.push_back({h, gi});
+                for (size_t i = 0; i < g.queries.size(); ++i) {
+                    pool.push_back(g.queries[i]);
+                    routed_at[g.queries[i]] = t;
+                    if (by_keys) qkeys[g.queries[i]] = std::move(ks[i]);
+                }
                 cv.notify_all();
             }
         } catch (...) {
@@ -291,26 +350,24 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
     try {
         std::unique_lock<std::mutex> lk(mu);
         while (!err && applied < N) {
-            if (!routed.empty()) {  // back stage of whole routed groups, up to apply_cap queries
-                std::vector<size_t> handles, groups;
-                size_t n = 0;
-                while (!routed.empty() && (handles.empty() || n + res.groups[routed.front().group].queries.size() <= apply_cap)) {
-                    n += res.groups[routed.front().group].queries.size();
-                    handles.push_back(routed.front().handle);
-                    groups.push_back(routed.front().group);
-                    routed.pop_front();
+            if (!pool.empty()) {
+                const double now = clk.now();
+                const bool more = next < N || df_busy_until >= 0;  // queries still to be routed
+                const double deadline = routed_at[pool.front()] + pol.max_wait_us;
+                if (by_keys && pool.size() < apply_cap && more && now < deadline) {  // hold for a fuller group
+                    cv.wait_until(lk, clk.at(deadline));
+                    continue;
                 }
                 StreamGroup b;
                 b.front = Location::DF;
-                for (size_t gi : groups) b.queries.insert(b.queries.end(), res.groups[gi].queries.begin(), res.groups[gi].queries.end());
-                b.back_start = clk.now();
+                b.queries = pick();
+                b.back_start = now;
                 lk.unlock();
-                ops.back(handles);
+                ops.back(b.queries);
                 const double t = clk.now();
                 lk.lock();
                 b.back_end = t;
-                for (size_t gi : groups) res.groups[gi].back_start = b.back_start, res.groups[gi].back_end = t;
-                for (size_t q : b.queries) res.done_us[q] = t;
+                for (size_t q : b.queries) res.done_us[q] = t, back_start[q] = b.back_start;
                 applied += b.queries.size();
                 res.backs.push_back(std::move(b));
                 continue;
@@ -341,16 +398,25 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
                     continue;
                 }
             }
-            // Nothing to do: wait for a routed group, or (steal) the next arrival / the DF call's end.
+            // Nothing to do: wait for routed queries, or (steal) the next arrival / the DF call's end.
             if (pol.steal && next < N && arrival_us[next] > now) cv.wait_until(lk, clk.at(arrival_us[next]));
             else if (pol.steal && next < N && df_busy_until >= 0) cv.wait_until(lk, clk.at(std::max(now + 20.0, df_busy_until)));
-            else cv.wait(lk, [&] { return err || !routed.empty() || (pol.steal && next < N && df_busy_until >= 0); });
+            else cv.wait(lk, [&] { return err || !pool.empty() || (pol.steal && next < N && df_busy_until >= 0); });
         }
     } catch (...) {
         fail(std::current_exception());
     }
     df_worker.join();
     if (err) std::rethrow_exception(err);
+    for (auto& g : res.groups)  // a routed group's back stage: from its first query's start to its last one's end
+        if (g.front == Location::DF) {
+            g.back_start = std::numeric_limits<double>::infinity();
+            g.back_end = 0.0;
+            for (size_t q : g.queries) {
+                g.back_start = std::min(g.back_start, back_start[q]);
+                g.back_end = std::max(g.back_end, res.done_us[q]);
+            }
+        }
     return res;
 }
 

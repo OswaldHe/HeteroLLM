@@ -29,19 +29,8 @@ rt::StreamPolicy model(rt::StreamPolicy::Kind k) {
 
 rt::StreamOps fake_ops(const rt::StreamPolicy& m, std::mutex& mu, std::vector<int>& backs) {
     rt::StreamOps o;
-    auto handles = std::make_shared<std::vector<std::vector<size_t>>>();
-    o.front_df = [&, handles](const std::vector<size_t>& q) {
-        busy_us(m.front_df(static_cast<double>(q.size())));
-        std::lock_guard<std::mutex> g(mu);
-        handles->push_back(q);
-        return handles->size() - 1;
-    };
-    o.back = [&, handles](const std::vector<size_t>& h) {
-        std::vector<size_t> q;
-        {
-            std::lock_guard<std::mutex> g(mu);
-            for (size_t i : h) q.insert(q.end(), (*handles)[i].begin(), (*handles)[i].end());
-        }
+    o.front_df = [&](const std::vector<size_t>& q) { busy_us(m.front_df(static_cast<double>(q.size()))); };
+    o.back = [&](const std::vector<size_t>& q) {
         busy_us(m.back(static_cast<double>(q.size())));
         std::lock_guard<std::mutex> g(mu);
         for (size_t i : q) ++backs[i];
@@ -51,6 +40,7 @@ rt::StreamOps fake_ops(const rt::StreamPolicy& m, std::mutex& mu, std::vector<in
         std::lock_guard<std::mutex> g(mu);
         for (size_t i : q) ++backs[i];
     };
+    o.keys = [](size_t q) { return std::vector<int>{static_cast<int>(q % 3)}; };
     return o;
 }
 
@@ -101,6 +91,25 @@ TEST_CASE("stream: the dynamic policy overlaps DF front stages with dense back s
     CHECK(r.makespan_us() < t_dense);
 }
 
+TEST_CASE("stream: reuse groups back calls by shared keys, oldest query first") {
+    const size_t N = 24;
+    const std::vector<double> burst(N, 0.0);
+    std::mutex mu;
+    std::vector<int> backs(N, 0);
+    rt::StreamPolicy p = model(rt::StreamPolicy::Kind::DYNAMIC);
+    p.route_cap = 24;
+    p.apply_cap = 8;
+    p.reuse = true;
+    const rt::StreamResult r = rt::run_stream(burst, p, fake_ops(p, mu, backs));
+    for (size_t i = 0; i < N; ++i) CHECK(backs[i] == 1);
+    REQUIRE(r.backs.size() == 3);
+    for (const auto& b : r.backs) {
+        CHECK(b.queries.size() == 8);
+        for (size_t q : b.queries) CHECK(q % 3 == b.queries.front() % 3);
+    }
+    CHECK(r.backs.front().queries.front() == 0);
+}
+
 TEST_CASE("stream: MoE token groups give the outputs of one full batch") {
     runtime::register_library();
     runtime::Params p;
@@ -129,11 +138,14 @@ TEST_CASE("stream: MoE token groups give the outputs of one full batch") {
     const rt::StreamOps ops = ts.ops();
     std::vector<double> arr(static_cast<size_t>(N));
     for (size_t i = 0; i < arr.size(); ++i) arr[i] = 40.0 * static_cast<double>(i);
-    for (auto k : {rt::StreamPolicy::Kind::DENSE_ONLY, rt::StreamPolicy::Kind::STATIC, rt::StreamPolicy::Kind::DYNAMIC}) {
-        CAPTURE(rt::StreamPolicy::name(k));
+    for (int v = 0; v < 4; ++v) {
+        const auto k = v == 0 ? rt::StreamPolicy::Kind::DENSE_ONLY : v == 1 ? rt::StreamPolicy::Kind::STATIC : rt::StreamPolicy::Kind::DYNAMIC;
+        CAPTURE(v);
         rt::StreamPolicy pol = model(k);
         pol.route_cap = 3;
         pol.apply_cap = 5;
+        pol.reuse = v == 3;
+        pol.max_wait_us = v == 3 ? 200.0 : 0.0;
         ts.clear();
         const rt::StreamResult r = rt::run_stream(arr, pol, ops);
         CHECK(ts.outputs() == ref);
