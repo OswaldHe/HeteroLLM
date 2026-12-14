@@ -326,6 +326,7 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
                 df_busy_until = g.front_start + pol.front_df(static_cast<double>(e - first));
                 const size_t gi = res.groups.size();
                 res.groups.push_back(g);
+                cv.notify_all();  // the dense worker may steal the rest while the DF unit is busy
                 lk.unlock();
                 ops.front_df(g.queries);
                 std::vector<std::vector<int>> ks;
