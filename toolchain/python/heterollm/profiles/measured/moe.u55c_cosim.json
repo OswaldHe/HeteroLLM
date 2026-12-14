@@ -1,0 +1,71 @@
+{
+ "pipeline": "moe",
+ "system": "emulated+u55c",
+ "params": {
+  "resident": 32,
+  "indexer": "fpga_router"
+ },
+ "measurements": [
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "tokens": 1
+   },
+   "seconds": 4.344599999999997e-05
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "tokens": 16
+   },
+   "seconds": 0.000108556
+  },
+  {
+   "stage": "compute_rel+retrieval",
+   "location": "df",
+   "env": {
+    "tokens": 128
+   },
+   "seconds": 0.000631901
+  }
+ ],
+ "energy": [],
+ "checks": [],
+ "e2e": [
+  {
+   "env": {
+    "tokens": 1
+   },
+   "stages": {
+    "apply_mem": "host",
+    "compute_rel+retrieval": "df",
+    "prepare_mem": "host"
+   },
+   "forward_us": 30266.264
+  },
+  {
+   "env": {
+    "tokens": 16
+   },
+   "stages": {
+    "apply_mem": "host",
+    "compute_rel+retrieval": "df",
+    "prepare_mem": "host"
+   },
+   "forward_us": 388236.598
+  },
+  {
+   "env": {
+    "tokens": 128
+   },
+   "stages": {
+    "apply_mem": "host",
+    "compute_rel+retrieval": "df",
+    "prepare_mem": "host"
+   },
+   "forward_us": 3546598.288
+  }
+ ]
+}
