@@ -144,8 +144,9 @@ cd toolchain && PYTHONPATH=python HETEROLLM_HL_COUNT=build/hl_count python tools
 
 ## FPGA Kernels and Bitstreams
 
-Each kernel is a fused ComputeRel+Retrieval stage, except MoE's. Pass
-`indexer="fpga"` with the parameters in the first column, and give the
+Each kernel is a fused ComputeRel+Retrieval stage, except MoE's router +
+top-k + FFN kernel. Pass the parameters in the first column with
+`indexer="fpga"` (unless the column names another `indexer`), and give the
 bitstream through `devices={"df": "tapa", "bitstream": ...}` (or the test
 variable). Clocks are the kernel clocks the bitstreams closed at. Paths are
 under `kernels/`.
@@ -164,6 +165,7 @@ under `kernels/`.
 | `bm25_rag`, `variant="manual"` | `indexer_top` | `bm25/indexer_bm25.xclbin` | 267 MHz | `BM25_MANUAL` |
 | `hmt` | `hmt_recall_top`: cross-attention + soft recall | `hmt/hmt.xclbin` | 155 MHz | `HMT` |
 | `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | | `ENGRAM` |
+| `moe`, `indexer="fpga_router"` | `moe_router_top`: int16 router scores over 16 key channels + grouped top-8 (expert FFNs on the GPU) | `moe/moe_router.xclbin` | 231 MHz | `MOE_ROUTER` |
 | `moe` | `moe_fpga_top`: router + top-k + expert FFNs (fused 3 stages) | `moe/moe_v1.xclbin` | 300 MHz | `MOE` |
 
 "Manual" rows are the manual GPU-FPGA deployments the paper compares against.
@@ -210,16 +212,21 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 | Engram (DeepSeek) | 16 tokens | 314 µs | 314 µs (GPU-only) | 1.00x | 1.00x |
 | | 128 | 1992 µs | 1466 µs | 1.36x | 3.22x |
 | | 1024 | 15453 µs | 10016 µs | 1.54x | 3.73x |
-| MoE | 1-512 tokens | | GPU-only | 1.00x | 1.00x |
+| MoE (router + top-k on the FPGA) | 1 token | 482 µs | 259 µs | 1.86x | 2.27x |
+| | 16 | 2117 µs | 1919 µs | 1.10x | 1.20x |
+| | 128 | 15622 µs | 15622 µs (GPU-only) | 1.00x | 1.00x |
+| | 512 | 60312 µs | 60312 µs (GPU-only) | 1.00x | 1.00x |
 
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
   runs the int16 indexer.
-- **MoE:** the explorer keeps every stage on the GPU. The router + top-k +
-  expert-FFN kernel streams every selected expert's weights once per token
-  (four lanes, 88 MB each): with 8 resident experts and tokens routed to
-  them, it runs 3.9 ms at 1 token, 21 ms at 16 and 151 ms at 128 on the
-  board, against 0.85, 7.0 and 53.5 ms for the whole step GPU-only.
+- **MoE:** the router table (256 experts x 7168) is prepared once and stays
+  in FPGA HBM; per step the FPGA scores the tokens' int16 hidden states and
+  returns the 8 selected experts and their weights, and the GPU runs the
+  expert FFNs. From 128 tokens the GPU's router is faster and the FFNs
+  dominate the step, so the explorer keeps it on the GPU. The kernel that
+  also runs the expert FFNs streams each selected expert's weights (88 MB)
+  per token and is slower than the GPU at every size.
 
 ## Building FPGA Kernels
 
