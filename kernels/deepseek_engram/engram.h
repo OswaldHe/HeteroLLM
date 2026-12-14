@@ -317,8 +317,9 @@ void seed_chain_zero(
 // Per-channel KV projection with URAM weight caching and reduction chain
 //
 // Each step reads 4 rows x 8 words (32 lanes, see KV_STEPS) of one column pair and
-// multiplies them with TOK_PAR tokens' embeddings: 512 MACs per cycle; the 4 column pairs
-// of a row group are reduced and added to the chain as the group completes.
+// multiplies them with TOK_PAR tokens' embeddings: 512 MACs per cycle, summed per (token,
+// row) in a chain of 32; the 4 column pairs of a row group are accumulated and added to
+// the chain of engines as the group completes.
 // load_w = 0: the weights are still in the URAMs from an earlier call (on the board,
 // with the same bitstream loaded); the call skips the 20480-cycle weight load.
 // ============================================================================
@@ -384,12 +385,9 @@ void kv_projection(
     ap_int<16> embed_buf[TOK_PAR][KV_WEIGHT_COLS_PER_CHANNEL];
     #pragma HLS array_partition variable=embed_buf complete dim=0
 
-    ap_int<39> result[4 * TOK_PAR];  // this row group's sums, tok * 4 + row
-    #pragma HLS array_partition variable=result complete
-
-    // partial[tok][row][col_partial]: TOK_PAR tokens, 4 rows, 32 column partials
-    ap_int<35> partial[TOK_PAR][4][32];
-    #pragma HLS array_partition variable=partial complete dim=0
+    // acc[tok * 4 + row]: this row group's sums over its 4 column pairs
+    ap_int<39> acc[4 * TOK_PAR];
+    #pragma HLS array_partition variable=acc complete
 
     // -- Phase 2: TOK_PAR tokens per traversal of the weights --
     loop_t: for (int t = 0; t < L; t += TOK_PAR) {
@@ -419,6 +417,7 @@ void kv_projection(
         int m = 0, q5 = 0;
         loop_rgc: for (int i = 0; i < KV_STEPS; i++) {
             #pragma HLS pipeline II=1
+            #pragma HLS expression_balance off
             #pragma HLS dependence variable=lane_w inter false
             #pragma HLS dependence variable=shared_w inter false
             const int c = i & 3;
@@ -436,27 +435,21 @@ void kv_projection(
                 wl[l] = m == (l & 3) ? sh[l >> 2] : own;
             }
 
-            for (int j = 0; j < 8; j++) {
+            // Each (token, row) sums its 32 products of column pair c as one chain
+            // (no expression balancing): the adds follow the multipliers in the DSP
+            // cascade instead of 512 products routed to fabric adder trees.
+            for (int tok = 0; tok < TOK_PAR; tok++) {
                 #pragma HLS unroll
-                ap_uint<64> word0 = wl[j];
-                ap_uint<64> word1 = wl[8 + j];
-                ap_uint<64> word2 = wl[16 + j];
-                ap_uint<64> word3 = wl[24 + j];
-                for (int k = 0; k < 4; k++) {
+                for (int row = 0; row < 4; row++) {
                     #pragma HLS unroll
-                    ap_int<16> w0 = (ap_int<16>)word0(k * 16 + 15, k * 16);
-                    ap_int<16> w1 = (ap_int<16>)word1(k * 16 + 15, k * 16);
-                    ap_int<16> w2 = (ap_int<16>)word2(k * 16 + 15, k * 16);
-                    ap_int<16> w3 = (ap_int<16>)word3(k * 16 + 15, k * 16);
-                    const int emb_idx = c * 32 + j * 4 + k;
-                    for (int tok = 0; tok < TOK_PAR; tok++) {
+                    ap_int<37> s = 0;
+                    for (int n = 0; n < 32; n++) {
                         #pragma HLS unroll
-                        const ap_int<16> e = embed_buf[tok][emb_idx];
-                        partial[tok][0][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][0][j * 4 + k]) + w0 * e;
-                        partial[tok][1][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][1][j * 4 + k]) + w1 * e;
-                        partial[tok][2][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][2][j * 4 + k]) + w2 * e;
-                        partial[tok][3][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][3][j * 4 + k]) + w3 * e;
+                        const ap_uint<64> word = wl[row * 8 + (n >> 2)];
+                        const ap_int<16> w = (ap_int<16>)word((n & 3) * 16 + 15, (n & 3) * 16);
+                        s += w * embed_buf[tok][c * 32 + n];
                     }
+                    acc[tok * 4 + row] = (c == 0 ? ap_int<39>(0) : acc[tok * 4 + row]) + s;
                 }
             }
             if (m == 4) {
@@ -467,44 +460,12 @@ void kv_projection(
             }
 
             if (c == 3) {
-                // Binary reduction for every token, all 4 rows of the group
-                for (int tok = 0; tok < TOK_PAR; tok++) {
-                    #pragma HLS unroll
-                    for (int row = 0; row < 4; row++) {
-                        #pragma HLS unroll
-                        ap_int<36> s1[16];
-                        #pragma HLS array_partition variable=s1 complete
-                        for (int k = 0; k < 16; k++) {
-                            #pragma HLS unroll
-                            s1[k] = partial[tok][row][k] + partial[tok][row][k + 16];
-                        }
-                        ap_int<37> s2[8];
-                        #pragma HLS array_partition variable=s2 complete
-                        for (int k = 0; k < 8; k++) {
-                            #pragma HLS unroll
-                            s2[k] = s1[k] + s1[k + 8];
-                        }
-                        ap_int<38> s3[4];
-                        #pragma HLS array_partition variable=s3 complete
-                        for (int k = 0; k < 4; k++) {
-                            #pragma HLS unroll
-                            s3[k] = s2[k] + s2[k + 4];
-                        }
-                        ap_int<39> s4[2];
-                        #pragma HLS array_partition variable=s4 complete
-                        for (int k = 0; k < 2; k++) {
-                            #pragma HLS unroll
-                            s4[k] = s3[k] + s3[k + 2];
-                        }
-                        result[tok * 4 + row] = (ap_int<39>)(s4[0] + s4[1]);
-                    }
-                }
                 // Chain reduction for this row group: one 4-row x TOK_PAR element
                 chain_t prev = prev_partial_fifo.read();
                 chain_t out;
                 for (int k = 0; k < 4 * TOK_PAR; k++) {
                     #pragma HLS unroll
-                    out[k] = (ap_int<42>)result[k] + prev[k];
+                    out[k] = (ap_int<42>)acc[k] + prev[k];
                 }
                 next_partial_fifo.write(out);
             }
