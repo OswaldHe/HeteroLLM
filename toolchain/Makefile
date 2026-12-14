@@ -59,7 +59,7 @@ TEST_BIN  := $(BUILD)/heterollm_tests
 PYEXT_SUFFIX = $(shell $(PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 PYEXT        = python/heterollm/_C$(PYEXT_SUFFIX)
 
-.PHONY: all lib python count examples test test-cpp test-python clean
+.PHONY: all lib python count examples stream test test-cpp test-python clean
 
 all: lib python count
 
@@ -109,6 +109,12 @@ $(PYEXT): runtime/bindings/_C.cpp $(LIBA) $(HEADERS)
 examples: $(BUILD)/custom_mpp
 
 $(BUILD)/custom_mpp: examples/custom_mpp.cpp $(LIBA) $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(DEFS) $(INC) $< $(LIBA) $(LDLIBS) -o $@
+
+# ---- token-stream benchmark (runtime/stream.h) ----------------------------------
+stream: $(BUILD)/hl_stream
+
+$(BUILD)/hl_stream: tools/hl_stream.cpp $(LIBA) $(HEADERS)
 	$(CXX) $(CXXFLAGS) $(DEFS) $(INC) $< $(LIBA) $(LDLIBS) -o $@
 
 # ---- tests --------------------------------------------------------------------

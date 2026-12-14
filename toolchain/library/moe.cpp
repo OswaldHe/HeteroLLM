@@ -6,6 +6,8 @@
 #include "moe.h"
 
 #include <cmath>
+#include <initializer_list>
+#include <typeindex>
 
 namespace heterollm {
 namespace lib {
@@ -198,7 +200,139 @@ struct Dims {
     }
 };
 
+/// Run stage s on the objects given, in the order of its inputs and outputs.
+void run_stage(BaseStage& s, std::initializer_list<DataBase*> ins, std::initializer_list<DataBase*> outs) {
+    auto pick = [](const std::vector<SlotSpec>& specs, std::initializer_list<DataBase*> objs) {
+        std::vector<DataBase*> v;
+        for (const auto& sp : specs)
+            for (DataBase* d : objs)
+                if (std::type_index(typeid(*d)) == sp.type) {
+                    v.push_back(d);
+                    break;
+                }
+        return v;
+    };
+    s.execute_erased(pick(s.input_specs(), ins), pick(s.output_specs(), outs));
+}
+
 }  // namespace
+
+TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBank& bank, std::shared_ptr<BaseStage> router_df,
+                         std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn)
+    : N_(tokens.tokens()), H_(tokens.dim(1)), x_(tokens.field_to_vector<int16_t>(1)),
+      x_scale_(tokens.field_to_vector<float>(2).at(0)), table_(table), bank_(bank), router_df_(std::move(router_df)),
+      router_dense_(std::move(router_dense)), ffn_(std::move(ffn)) {
+    if (router_df_) router_df_->set_device(Location::DF);
+    if (router_dense_) router_dense_->set_device(Location::DENSE);
+    ffn_->set_device(Location::DENSE);
+}
+
+std::shared_ptr<TokenBatch> TokenStream::rows_(const std::vector<size_t>& q, Location l) const {
+    std::vector<int16_t> xi(q.size() * H_);
+    for (size_t i = 0; i < q.size(); ++i) std::copy_n(x_.begin() + static_cast<long>(q[i] * H_), H_, xi.begin() + static_cast<long>(i * H_));
+    auto x = std::make_shared<TokenBatch>();
+    x->assign(std::vector<float>{}, {q.size(), 0}, l);  // the float hidden states: not read by the router or the FFNs
+    x->assign_field<int16_t>(1, xi, {q.size(), H_}, l);
+    x->assign_field<float>(2, std::vector<float>{x_scale_}, {1}, l);
+    return x;
+}
+
+size_t TokenStream::front_df_(const std::vector<size_t>& q) {
+    auto x = rows_(q, Location::DF);
+    auto sel = std::make_shared<ExpertSel>();
+    run_stage(*router_df_, {&table_, x.get()}, {sel.get()});
+    std::lock_guard<std::mutex> g(mu_);
+    routed_.emplace_back(q, sel);
+    return routed_.size() - 1;
+}
+
+void TokenStream::back_(const std::vector<size_t>& handles) {
+    std::vector<size_t> q;
+    std::vector<int32_t> ids;
+    std::vector<float> w;
+    size_t k = 0;
+    for (size_t h : handles) {
+        std::pair<std::vector<size_t>, std::shared_ptr<ExpertSel>> r;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            r = routed_.at(h);
+        }
+        k = r.second->dim(1);
+        const size_t n = r.first.size(), off = ids.size();
+        ids.resize(off + n * k);
+        w.resize(off + n * k);
+        r.second->read_field_to_host(0, ids.data() + off);
+        r.second->read_field_to_host(1, w.data() + off);
+        q.insert(q.end(), r.first.begin(), r.first.end());
+    }
+    auto x = rows_(q, Location::DENSE);
+    auto sel = std::make_shared<ExpertSel>();
+    sel->assign(ids, {q.size(), k}, Location::DENSE);
+    sel->assign_field<float>(1, w, {q.size(), k}, Location::DENSE);
+    auto out = std::make_shared<MoEOutput>();
+    run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    std::lock_guard<std::mutex> g(mu_);
+    done_.push_back({q, sel, out});
+}
+
+void TokenStream::dense_(const std::vector<size_t>& q) {
+    auto x = rows_(q, Location::DENSE);
+    auto sel = std::make_shared<ExpertSel>();
+    run_stage(*router_dense_, {&table_, x.get()}, {sel.get()});
+    auto out = std::make_shared<MoEOutput>();
+    run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    std::lock_guard<std::mutex> g(mu_);
+    done_.push_back({q, sel, out});
+}
+
+runtime::StreamOps TokenStream::ops() {
+    runtime::StreamOps o;
+    if (router_df_) o.front_df = [this](const std::vector<size_t>& q) { return front_df_(q); };
+    o.back = [this](const std::vector<size_t>& h) { back_(h); };
+    if (router_dense_) o.dense = [this](const std::vector<size_t>& q) { dense_(q); };
+    return o;
+}
+
+void TokenStream::clear() {
+    std::lock_guard<std::mutex> g(mu_);
+    routed_.clear();
+    done_.clear();
+}
+
+std::vector<float> TokenStream::outputs() const {
+    std::vector<float> y(N_ * H_, 0.0f);
+    for (const Done& d : done_) {
+        std::vector<float> rows(d.q.size() * H_);
+        d.out->read_field_to_host(0, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * H_), H_, y.begin() + static_cast<long>(d.q[i] * H_));
+    }
+    return y;
+}
+
+std::vector<int32_t> TokenStream::expert_ids() const {
+    size_t k = done_.empty() ? 0 : done_.front().sel->dim(1);
+    std::vector<int32_t> ids(N_ * k, -1);
+    for (const Done& d : done_) {
+        std::vector<int32_t> rows(d.q.size() * k);
+        d.sel->read_field_to_host(0, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * k), k, ids.begin() + static_cast<long>(d.q[i] * k));
+    }
+    return ids;
+}
+
+std::vector<float> TokenStream::expert_weights() const {
+    size_t k = done_.empty() ? 0 : done_.front().sel->dim(1);
+    std::vector<float> w(N_ * k, 0.0f);
+    for (const Done& d : done_) {
+        std::vector<float> rows(d.q.size() * k);
+        d.sel->read_field_to_host(1, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * k), k, w.begin() + static_cast<long>(d.q[i] * k));
+    }
+    return w;
+}
 
 void register_pipeline() {
     runtime::PipelineEntry e;

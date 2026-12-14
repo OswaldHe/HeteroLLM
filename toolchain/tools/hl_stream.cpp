@@ -1,0 +1,240 @@
+/**
+ * @file hl_stream.cpp
+ * @brief MoE layer under a token stream (runtime/stream.h): tokens of independent
+ *        requests arrive over time; the dense-only, static and dynamic policies
+ *        process them as they come. Times every policy on the devices installed
+ *        and checks every policy's outputs against one full batch on the dense unit.
+ *
+ *   hl_stream [--tokens 128] [--resident 32] [--arrival burst|poisson:<mean us>|uniform:<gap us>]
+ *             [--seed 1] [--policies dense_only,static,dynamic] [--route-cap 16] [--apply-cap 0]
+ *             [--no-steal] [--repeat 3] [--bitstream <moe_router.xclbin>] [--out result.json]
+ *
+ * With HIP=1 the dense unit is the GPU; with TAPA=1 and --bitstream the DF unit is the
+ * U55C router kernel (HETEROLLM_XRT_DEVICE: XRT device index). Without them the units are
+ * emulated on the host (functional check only).
+ */
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "heterollm/runtime/devices.h"
+#include "heterollm/runtime/stream.h"
+#include "moe.h"
+
+using namespace heterollm;
+namespace rt = heterollm::runtime;
+using lib::moe::TokenStream;
+
+namespace {
+
+struct Args {
+    int64_t tokens = 128, resident = 32, repeat = 3;
+    uint64_t seed = 1;
+    std::string arrival = "burst", policies = "dense_only,static,dynamic", bitstream, out;
+    size_t route_cap = 16, apply_cap = 0;
+    bool steal = true;
+};
+
+Args parse(int argc, char** argv) {
+    Args a;
+    for (int i = 1; i < argc; ++i) {
+        const std::string k = argv[i];
+        auto val = [&]() -> std::string {
+            if (i + 1 >= argc) throw std::invalid_argument(k + " needs a value");
+            return argv[++i];
+        };
+        if (k == "--tokens") a.tokens = std::stoll(val());
+        else if (k == "--resident") a.resident = std::stoll(val());
+        else if (k == "--repeat") a.repeat = std::stoll(val());
+        else if (k == "--seed") a.seed = std::stoull(val());
+        else if (k == "--arrival") a.arrival = val();
+        else if (k == "--policies") a.policies = val();
+        else if (k == "--bitstream") a.bitstream = val();
+        else if (k == "--out") a.out = val();
+        else if (k == "--route-cap") a.route_cap = std::stoul(val());
+        else if (k == "--apply-cap") a.apply_cap = std::stoul(val());
+        else if (k == "--no-steal") a.steal = false;
+        else throw std::invalid_argument("unknown argument " + k);
+    }
+    return a;
+}
+
+std::vector<double> arrivals(const std::string& spec, size_t n, uint64_t seed) {
+    std::vector<double> a(n, 0.0);
+    const auto colon = spec.find(':');
+    const std::string kind = spec.substr(0, colon);
+    const double us = colon == std::string::npos ? 0.0 : std::stod(spec.substr(colon + 1));
+    std::mt19937_64 g(seed);
+    std::exponential_distribution<double> exp(us > 0 ? 1.0 / us : 1.0);
+    for (size_t i = 1; i < n; ++i) {
+        if (kind == "burst") a[i] = 0.0;
+        else if (kind == "uniform") a[i] = a[i - 1] + us;
+        else if (kind == "poisson") a[i] = a[i - 1] + exp(g);
+        else throw std::invalid_argument("arrival must be burst, poisson:<us> or uniform:<us>");
+    }
+    return a;
+}
+
+std::vector<std::string> split(const std::string& s) {
+    std::vector<std::string> v;
+    size_t p = 0;
+    while (p <= s.size()) {
+        const size_t e = std::min(s.find(',', p), s.size());
+        if (e > p) v.push_back(s.substr(p, e - p));
+        p = e + 1;
+    }
+    return v;
+}
+
+double median(std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0 : v[v.size() / 2];
+}
+
+template <typename F> double time_us(F&& f) {
+    const auto t0 = std::chrono::steady_clock::now();
+    f();
+    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        const Args a = parse(argc, argv);
+        rt::register_library();
+        const bool gpu = hip::available(), fpga = tapa_df::available() && !a.bitstream.empty();
+        if (gpu) hip::install(0);
+        if (fpga) tapa_df::install("u55c", a.bitstream);
+
+        rt::Params p;
+        p.num = {{"resident", static_cast<double>(a.resident)}};
+        rt::Params pf = p, pd = p;
+        pf.str["indexer"] = fpga ? "fpga_router" : "fused";
+        pd.str["indexer"] = "fused";
+        auto& e = rt::Registry::get().at("moe");
+        Pipeline src = e.make(pf), alt = e.make(pd);
+        const size_t N = static_cast<size_t>(a.tokens);
+        e.example_inputs(src, {{"tokens", a.tokens}}, a.seed, pf);
+        Plan plan = src.uniform_plan(Location::DENSE);
+        plan.stages["compute_rel+retrieval"] = Location::DF;
+        src.apply_plan(src.insert_transfers(plan));
+        src.read_memory();
+        auto& table = src.get<lib::moe::RouterTable>();
+        auto& bank = src.get<lib::moe::ExpertBank>();
+        auto& tokens = src.get<lib::moe::TokenBatch>();
+        for (Location l : {Location::DENSE, Location::DF})
+            if (!table.resident_on(l)) table.copy(table.residency().front(), l, "stream:table");
+        TokenStream ts(tokens, table, bank, src.stages().at(1), alt.stages().at(1), src.stages().at(2));
+        rt::StreamOps ops = ts.ops();
+
+        // Warm-up (host clocks, kernels, resident router keys), then per-size latency models.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        while (std::chrono::steady_clock::now() < until) {
+            ops.dense({0});
+            ops.back({ops.front_df({0})});
+        }
+        rt::StreamPolicy model;
+        for (size_t n = 1; n <= N; n *= 2) {
+            std::vector<size_t> q(n);
+            std::iota(q.begin(), q.end(), 0);
+            std::vector<double> df, back, dense;
+            const int reps = n <= 32 ? 5 : 2;
+            for (int r = 0; r < reps; ++r) {
+                size_t h = 0;
+                df.push_back(time_us([&] { h = ops.front_df(q); }));
+                back.push_back(time_us([&] { ops.back({h}); }));
+                dense.push_back(time_us([&] { ops.dense(q); }));
+            }
+            const double nd = static_cast<double>(n);
+            model.front_df.points.emplace_back(nd, median(df));
+            model.back.points.emplace_back(nd, median(back));
+            model.front_dense.points.emplace_back(nd, std::max(1.0, median(dense) - median(back)));
+            std::fprintf(stderr, "model n=%zu: front df %.1f us, back %.1f us, front+back dense %.1f us\n", n, median(df),
+                         median(back), median(dense));
+            if (n == N) break;
+            if (n * 2 > N) n = N / 2;  // the last point at N
+        }
+        ts.clear();
+
+        // Reference: one full batch through the dense unit.
+        rt::StreamPolicy ref_pol = model;
+        ref_pol.kind = rt::StreamPolicy::Kind::DENSE_ONLY;
+        const std::vector<double> burst(N, 0.0);
+        const rt::StreamResult ref_run = rt::run_stream(burst, ref_pol, ops);
+        const std::vector<float> ref_y = ts.outputs();
+        const std::vector<int32_t> ref_ids = ts.expert_ids();
+        float ref_max = 0.0f;
+        for (float v : ref_y) ref_max = std::max(ref_max, std::fabs(v));
+
+        const std::vector<double> arr = arrivals(a.arrival, N, a.seed);
+        nlohmann::json out;
+        out["tokens"] = N;
+        out["resident"] = a.resident;
+        out["arrival"] = a.arrival;
+        out["seed"] = a.seed;
+        out["devices"] = {{"dense", gpu ? "hip" : "emulated"}, {"df", fpga ? "u55c" : "emulated"}};
+        out["full_batch_dense_us"] = ref_run.makespan_us();
+        out["model"] = nlohmann::json::object();
+        for (const auto& [name, m] : {std::pair<std::string, const rt::BatchLatency*>{"front_df", &model.front_df},
+                                      {"front_dense", &model.front_dense}, {"back", &model.back}})
+            out["model"][name] = m->points;
+        out["results"] = nlohmann::json::array();
+        bool ok = true;
+        for (const std::string& name : split(a.policies)) {
+            rt::StreamPolicy pol = model;
+            pol.kind = rt::StreamPolicy::kind_from(name);
+            pol.route_cap = a.route_cap;
+            pol.apply_cap = a.apply_cap;
+            pol.steal = a.steal;
+            if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
+            std::vector<double> mk, mean, p99;
+            nlohmann::json last;
+            double err = 0.0, ids_match = 0.0;
+            for (int64_t r = 0; r < a.repeat; ++r) {
+                ts.clear();
+                const rt::StreamResult res = rt::run_stream(arr, pol, ops);
+                mk.push_back(res.makespan_us());
+                mean.push_back(res.mean_latency_us());
+                p99.push_back(res.latency_percentile_us(99));
+                last = res.to_json();
+                if (r == 0) {  // outputs and selections against the full dense batch
+                    const auto y = ts.outputs();
+                    const auto ids = ts.expert_ids();
+                    for (size_t i = 0; i < y.size(); ++i) err = std::max(err, static_cast<double>(std::fabs(y[i] - ref_y[i])));
+                    err /= std::max(ref_max, 1e-30f);
+                    size_t same = 0;
+                    for (size_t i = 0; i < ids.size(); ++i) same += ids[i] == ref_ids[i];
+                    ids_match = ids.empty() ? 0.0 : static_cast<double>(same) / static_cast<double>(ids.size());
+                }
+            }
+            const bool pass = err <= 1e-3 && ids_match >= 0.999;
+            ok &= pass;
+            last["makespan_us"] = median(mk);
+            last["mean_latency_us"] = median(mean);
+            last["p99_latency_us"] = median(p99);
+            last["makespan_runs_us"] = mk;
+            last["output_rel_err"] = err;
+            last["ids_match"] = ids_match;
+            last["ok"] = pass;
+            last["route_cap"] = pol.route_cap;
+            last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.back.cheapest(N);
+            last["steal"] = pol.steal;
+            std::printf("%-10s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
+                        "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
+                        name.c_str(), N, a.arrival.c_str(), median(mk), median(mean), median(p99),
+                        last["front_on_df"].dump().c_str(), N, err, ids_match, pass ? "ok" : "CHECK FAILED");
+            out["results"].push_back(last);
+        }
+        if (!a.out.empty()) std::ofstream(a.out) << out.dump(1) << "\n";
+        return ok ? 0 : 2;
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "hl_stream: %s\n", ex.what());
+        return 1;
+    }
+}

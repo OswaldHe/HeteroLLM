@@ -19,7 +19,11 @@
 #ifndef HETEROLLM_LIBRARY_MOE_H_
 #define HETEROLLM_LIBRARY_MOE_H_
 
+#include <memory>
+#include <mutex>
+
 #include "common.h"
+#include "heterollm/runtime/stream.h"
 
 namespace heterollm {
 namespace lib {
@@ -152,6 +156,47 @@ std::shared_ptr<RouteAndApply> make_fpga_moe(std::shared_ptr<RouterScoring> scor
 std::shared_ptr<RouteTopK> make_fpga_moe_router(std::shared_ptr<RouterScoring> score,
                                                 std::shared_ptr<GroupedTopK> topk);
 #endif
+
+/// Token-stream execution of the layer (runtime/stream.h). The queries are the rows of a
+/// token batch on the host (decode tokens of independent requests, arriving over time). The
+/// router + grouped top-k run on the DF unit (router_df: a RouteTopK stage placed on DF) or
+/// on the dense unit (router_dense), the expert FFNs (ffn) on the dense unit. The table must
+/// be resident on the units of the routers given, the bank on the dense unit; outputs stay
+/// on the dense unit until outputs().
+class TokenStream {
+public:
+    TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBank& bank, std::shared_ptr<BaseStage> router_df,
+                std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn);
+    runtime::StreamOps ops();
+    /// Forget the results of the previous run.
+    void clear();
+    /// Output rows [N, H] of the queries that ran (zeros for the others).
+    std::vector<float> outputs() const;
+    /// Selected experts [N, k] and their weights of the queries that ran (-1 / 0 for the others).
+    std::vector<int32_t> expert_ids() const;
+    std::vector<float> expert_weights() const;
+
+private:
+    struct Done {
+        std::vector<size_t> q;
+        std::shared_ptr<ExpertSel> sel;
+        std::shared_ptr<MoEOutput> out;
+    };
+    std::shared_ptr<TokenBatch> rows_(const std::vector<size_t>& q, Location l) const;
+    size_t front_df_(const std::vector<size_t>& q);
+    void back_(const std::vector<size_t>& handles);
+    void dense_(const std::vector<size_t>& q);
+
+    size_t N_, H_;
+    std::vector<int16_t> x_;  ///< [N, H] int16 hidden states
+    float x_scale_;
+    RouterTable& table_;
+    ExpertBank& bank_;
+    std::shared_ptr<BaseStage> router_df_, router_dense_, ffn_;
+    std::mutex mu_;
+    std::vector<std::pair<std::vector<size_t>, std::shared_ptr<ExpertSel>>> routed_;  ///< DF front results by handle
+    std::vector<Done> done_;
+};
 
 void register_pipeline();
 
