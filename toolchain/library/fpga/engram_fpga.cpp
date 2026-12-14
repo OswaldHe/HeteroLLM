@@ -9,7 +9,8 @@
  * (tapa::vec_t<ap_int<16>, 16> has the layout of int16_t[16]); the projection
  * is split into the kernel's 8 channels (head h and h + 8 per channel) once.
  * The kernel works on groups of TOK_PAR tokens: a window is padded at the end,
- * and the padding outputs are dropped (hashes only look backwards).
+ * and the padding outputs are dropped (hashes only look backwards). On the board the
+ * projection stays in the kernel's URAMs between calls of one stage (load_w = 0).
  */
 #include "kernel_includes.h"
 
@@ -18,6 +19,8 @@ namespace engram_kernel {
 }
 
 #include <array>
+#include <cstdlib>
+#include <string>
 
 #include "../recurrent.h"
 #include "heterollm/runtime/devices.h"
@@ -33,6 +36,19 @@ namespace k = engram_kernel;
 constexpr int kCh = k::KV_WEIGHT_CHANNELS;
 using Vec = k::vec16s_t;
 using FVec = tapa::vec_t<float, 16>;
+
+/// Whose projection weights the kernel's URAMs hold (owner stage, bitstream, kernel object):
+/// they outlive a call while the bitstream stays loaded, so a call with the same owner skips
+/// the weight load (HETEROLLM_ENGRAM_RESIDENT=0: every call loads them).
+struct Resident {
+    const void* owner = nullptr;
+    std::string bitstream;
+    const void* kernel = nullptr;
+};
+Resident& resident() {
+    static Resident r;
+    return r;
+}
 
 class FpgaEngram : public HashGatherProject {
 public:
@@ -76,7 +92,7 @@ protected:
             static_assert(sizeof(FVec) == 16 * sizeof(float), "packed float lines");
             fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(S),
                                static_cast<int>(hash_->pad_id()), hash_->mult(0), hash_->mult(1), hash_->mult(2),
-                               tapa::read_only_mmap<int>(tokens), tapa::read_only_mmaps<Vec, kCh>(tp, tn),
+                               1, tapa::read_only_mmap<int>(tokens), tapa::read_only_mmaps<Vec, kCh>(tp, tn),
                                tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::read_only_mmaps<Vec, kCh>(wq, wn),
                                tapa::write_only_mmap<FVec>(reinterpret_cast<FVec*>(kv.data(here())), out_vecs));
         }
@@ -129,7 +145,7 @@ private:
                  const EngramTable16& t, EngramKV& kv) {
         auto x = fpga::XrtKernel::get(bit, "engram_fpga_top");
         const int16_t* tab = t.data(here());
-        constexpr int a_tok = 6, a_tab = a_tok + 1, a_w = a_tab + kCh, a_out = a_w + 2 * kCh;
+        constexpr int a_load = 6, a_tok = 7, a_tab = a_tok + 1, a_w = a_tab + kCh, a_out = a_w + 2 * kCh;
         if (weight_bo_.empty()) {
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + h, weights_[h].size() * 2));
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + kCh + h, weights_b_[h].size() * 2));
@@ -172,8 +188,17 @@ private:
         // peer to peer) takes the projections in place; otherwise a resident buffer.
         auto* p2p = fpga::as_p2p(kv.field(0).replicas[static_cast<size_t>(Location::DF)].get());
         run_.set_arg(a_out, p2p ? p2p->bo() : out_);
+        Resident& r = resident();
+        static const bool keep = [] {
+            const char* e = std::getenv("HETEROLLM_ENGRAM_RESIDENT");
+            return !(e && std::string(e) == "0");
+        }();
+        const bool load = !(keep && r.owner == this && r.bitstream == bit && r.kernel == x.get());
+        run_.set_arg(a_load, load ? 1 : 0);
+        r = {};  // a run that fails leaves the URAMs undefined
         run_.start();
         run_.wait();
+        r = {this, bit, x.get()};
         if (!p2p) fpga::XrtKernel::download(out_, kv.data(here()), out_bytes);
     }
 

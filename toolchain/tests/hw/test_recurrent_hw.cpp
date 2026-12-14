@@ -109,6 +109,7 @@ TEST_CASE("hw: the U55C DeepSeek Engram kernel (hash + gather + int16 projection
     runtime::register_library();
     const char* bit = std::getenv("HETEROLLM_ENGRAM_BITSTREAM");
     auto p = deepseek(true);  // the kernel's 16 x 646k-row tables (1.3 GB) and [5120 x 1024] projection
+    const runtime::Params p0 = p;
     const runtime::Env env = {{"tokens", 7}};  // odd: the wrapper pads one token
     Pipeline ref = run("engram", p, env, nullptr);
     for (bool gpu : {false, true}) {
@@ -136,6 +137,19 @@ TEST_CASE("hw: the U55C DeepSeek Engram kernel (hash + gather + int16 projection
             check_close(out_of<float>(f, "output"), out_of<float>(ref, "output"));
         else
             CHECK(out_of<float>(f, "output") == out_of<float>(ref, "output"));
+        // A second call of the stage with other tokens and tables: on the board the projection
+        // is still on chip (no weight load), and a kernel that stops after its first call fails.
+        auto& e = runtime::Registry::get().at("engram");
+        const runtime::Env env2 = {{"tokens", 5}};
+        Pipeline ref2 = e.make(p0);
+        e.example_inputs(ref2, env2, 6, p0);
+        ref2.read_memory();
+        ref2.forward();
+        e.example_inputs(f, env2, 6, p);
+        f.apply_plan(f.insert_transfers(plan));
+        f.read_memory();
+        f.forward();
+        CHECK(out_of<float>(f, "ret_memory") == out_of<float>(ref2, "ret_memory"));
     }
 }
 #endif

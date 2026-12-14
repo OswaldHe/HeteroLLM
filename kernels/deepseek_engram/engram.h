@@ -69,6 +69,24 @@ constexpr int KV_WEIGHT_VECS_PER_PORT = KV_WEIGHT_VECS_PER_CHANNEL / 2;
 constexpr int EMBED_HI_ROW_BASE = 646656;
 static_assert(EMBED_HI_ROW_BASE >= 646523, "hi tables must start past every lo table");
 
+// kv_projection's weight cache (40 URAMs) without a read crossbar. A token pass takes
+// KV_STEPS steps t = 4 * row group + column pair; at step t, lane L = 8 * r + j (r: row in
+// the group, j: 64-bit word of the column pair) reads one word. Lane L's words are in its
+// own bank (KV_LANE_WORDS), except at the steps with t % 5 == L % 4: those KV_SHARED_PART
+// words are in shared bank L / 4 at (L % 4) * KV_SHARED_PART + t / 5, which the bank's other
+// three lanes do not read at that step. Each lane selects from two banks; the cyclic
+// 40-bank cache it replaces had a 10:1 mux of every bank to 8 lanes (congestion level 7).
+constexpr int KV_STEPS = KV_PROJ_ROWS_DIV_16 * 16;   // 5120
+constexpr int KV_LANES = 32;
+constexpr int KV_LANE_WORDS = KV_STEPS / 5 * 4;      // 4096: one URAM
+constexpr int KV_SHARED = KV_LANES / 4;              // 8
+constexpr int KV_SHARED_PART = KV_STEPS / 5;         // 1024 (4 lanes per shared URAM)
+static_assert(KV_STEPS % 5 == 0 && KV_LANES * KV_LANE_WORDS + KV_SHARED * 4 * KV_SHARED_PART == KV_WEIGHT_URAM_WORDS,
+              "every weight word has one place");
+
+/// Lane bank address of step (t / 5, t % 5 = m) for a lane with L % 4 = k (m != k).
+inline int kv_lane_addr(int q5, int m, int k) { return q5 * 4 + m - (m > k ? 1 : 0); }
+
 // ============================================================================
 // Read compressed token IDs from external memory
 // ============================================================================
@@ -219,9 +237,11 @@ void read_head_embed(
 //   Total: KV_WEIGHT_VECS_PER_CHANNEL = 5120 * 8 = 40960 vectors
 // ============================================================================
 void read_kv_proj_weights(
+    const int load_w,
     tapa::async_mmap<vec16s_t>& kv_weight_mem,
     tapa::ostream<vec16s_t>& kv_proj_weight_fifo
 ) {
+    if (!load_w) return;  // the weights are still in kv_projection's URAM from an earlier call
     for (int i_req = 0, i_resp = 0; i_resp < KV_WEIGHT_VECS_PER_PORT;) {
         #pragma HLS pipeline II=1
         if ((i_req < KV_WEIGHT_VECS_PER_PORT) &
@@ -264,18 +284,15 @@ void seed_chain_zero(
 // ============================================================================
 // Per-channel KV projection with URAM weight caching and reduction chain
 //
-// Optimization (opt4): 4 groups of 4 rows each per rb iteration.
-// Each group processes 4 consecutive output rows simultaneously (16 URAM reads/cycle).
-//
-// URAM bank analysis (cyclic=40): 4 consecutive rows r,r+1,r+2,r+3 access banks
-// at offsets {0,32,24,16} mod 40, each spanning 4 consecutive banks -> always disjoint.
-// 16 simultaneous URAM reads per c-iteration with no bank conflicts.
-//
-// Performance: 2-token parallel — shares URAM reads across 2 tokens per rb traversal.
-// ~5,120 cycles/token (2x throughput vs single-token version).
+// Each step reads 4 rows x 8 words (32 lanes, see KV_STEPS) of one column pair and
+// multiplies them with TOK_PAR tokens' embeddings: 512 MACs per cycle; the 4 column pairs
+// of a row group are reduced and added to the chain as the group completes.
+// load_w = 0: the weights are still in the URAMs from an earlier call (on the board,
+// with the same bitstream loaded); the call skips the 20480-cycle weight load.
 // ============================================================================
 void kv_projection(
     const int L,
+    const int load_w,
     tapa::istream<vec16s_t>& kv_proj_weight_fifo,
     tapa::istream<vec16s_t>& kv_proj_weight_fifo_b,
     tapa::istream<vec16s_t>& embed_fifo_lo,
@@ -283,30 +300,52 @@ void kv_projection(
     tapa::istream<chain_t>& prev_partial_fifo,
     tapa::ostream<chain_t>& next_partial_fifo
 ) {
-    // URAM weight cache: 163,840 x 64-bit (4 int16 packed per word)
-    // cyclic factor=40 -> 40 banks; 2 consecutive rows use 8 distinct banks (no conflict)
-    ap_uint<64> weight_cache[KV_WEIGHT_URAM_WORDS];
-    #pragma HLS bind_storage variable=weight_cache type=RAM_1P impl=URAM
-    #pragma HLS array_partition variable=weight_cache cyclic factor=40
+    // 64-bit words (4 int16); one URAM per bank
+    ap_uint<64> lane_w[KV_LANES][KV_LANE_WORDS];
+    #pragma HLS array_partition variable=lane_w complete dim=1
+    #pragma HLS bind_storage variable=lane_w type=RAM_1P impl=URAM
+    ap_uint<64> shared_w[KV_SHARED][4 * KV_SHARED_PART];
+    #pragma HLS array_partition variable=shared_w complete dim=1
+    #pragma HLS bind_storage variable=shared_w type=RAM_1P impl=URAM
 
-    // -- Phase 1: load all weights into URAM, two vectors (8 words) per cycle:
-    // even vector 2i from port a, odd 2i+1 from port b -> 8 consecutive words, 8 banks.
-    for (int i = 0; i < KV_WEIGHT_VECS_PER_PORT; i++) {
+    // -- Phase 1: load the weights, two vectors (8 words of one row and column pair) per
+    // cycle: even vector 2i from port a, odd 2i+1 from port b. i = row * 4 + c.
+    if (load_w) {
+    load_w_loop: for (int i = 0; i < KV_WEIGHT_VECS_PER_PORT; i++) {
         #pragma HLS pipeline II=1
-        #pragma HLS dependence variable=weight_cache inter false
+        #pragma HLS dependence variable=lane_w inter false
+        #pragma HLS dependence variable=shared_w inter false
         vec16s_t wa = kv_proj_weight_fifo.read();
         vec16s_t wb = kv_proj_weight_fifo_b.read();
+        ap_uint<64> word[8];
+        #pragma HLS array_partition variable=word complete
         for (int j = 0; j < 4; j++) {
             #pragma HLS unroll
-            ap_uint<64> word_a, word_b;
             for (int k = 0; k < 4; k++) {
                 #pragma HLS unroll
-                word_a(k * 16 + 15, k * 16) = (ap_uint<16>)wa[j * 4 + k];
-                word_b(k * 16 + 15, k * 16) = (ap_uint<16>)wb[j * 4 + k];
+                word[j](k * 16 + 15, k * 16) = (ap_uint<16>)wa[j * 4 + k];
+                word[4 + j](k * 16 + 15, k * 16) = (ap_uint<16>)wb[j * 4 + k];
             }
-            weight_cache[i * 8 + j] = word_a;
-            weight_cache[i * 8 + 4 + j] = word_b;
         }
+        const int r = (i >> 2) & 3;                    // row in its group
+        const int t = ((i >> 4) << 2) | (i & 3);       // step: row group * 4 + column pair
+        const int q5 = t / 5, m = t - q5 * 5;
+        for (int rr = 0; rr < 4; rr++) {
+            #pragma HLS unroll
+            if (rr == r) {
+                for (int j = 0; j < 8; j++) {
+                    #pragma HLS unroll
+                    if (m != (j & 3)) lane_w[rr * 8 + j][kv_lane_addr(q5, m, j & 3)] = word[j];
+                }
+                if (m < 4) {  // lane rr * 8 + h * 4 + m's word goes to its shared bank
+                    for (int h = 0; h < 2; h++) {
+                        #pragma HLS unroll
+                        shared_w[rr * 2 + h][m * KV_SHARED_PART + q5] = word[h * 4 + m];
+                    }
+                }
+            }
+        }
+    }
     }
 
     // -- Embedding buffer for TOK_PAR tokens --
@@ -343,25 +382,34 @@ void kv_projection(
             }
         }
 
-        // One pipelined loop over (row block rb, row group g, column pair c): the
-        // 4-iteration column loop of each row group alone would pay the full MAC
-        // pipeline depth every 4 cycles (HeteroLLM iteration 3, was ~36 cycles per group).
-        loop_rgc: for (int i = 0; i < KV_PROJ_ROWS_DIV_16 * 16; i++) {
+        // One pipelined loop over the steps i = (row block rb, row group g, column pair c);
+        // m = i % 5 and q5 = i / 5 address the weight banks.
+        int m = 0, q5 = 0;
+        loop_rgc: for (int i = 0; i < KV_STEPS; i++) {
             #pragma HLS pipeline II=1
-            #pragma HLS dependence variable=weight_cache inter false
-            const int c = i & 3, g = (i >> 2) & 3, rb = i >> 4;
-            const int row0 = rb * 16 + g * 4;
-            const int base0 = (row0 * KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 + c * 2) * 4;
-            const int base1 = base0 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
-            const int base2 = base1 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
-            const int base3 = base2 + KV_WEIGHT_COLS_PER_CHANNEL_DIV_16 * 4;
+            #pragma HLS dependence variable=lane_w inter false
+            #pragma HLS dependence variable=shared_w inter false
+            const int c = i & 3;
+            ap_uint<64> sh[KV_SHARED];
+            #pragma HLS array_partition variable=sh complete
+            for (int e = 0; e < KV_SHARED; e++) {
+                #pragma HLS unroll
+                sh[e] = shared_w[e][(m & 3) * KV_SHARED_PART + q5];  // m == 4: no lane takes it
+            }
+            ap_uint<64> wl[KV_LANES];
+            #pragma HLS array_partition variable=wl complete
+            for (int l = 0; l < KV_LANES; l++) {
+                #pragma HLS unroll
+                const ap_uint<64> own = lane_w[l][kv_lane_addr(q5, m, l & 3)];
+                wl[l] = m == (l & 3) ? sh[l >> 2] : own;
+            }
 
             for (int j = 0; j < 8; j++) {
                 #pragma HLS unroll
-                ap_uint<64> word0 = weight_cache[base0 + j];
-                ap_uint<64> word1 = weight_cache[base1 + j];
-                ap_uint<64> word2 = weight_cache[base2 + j];
-                ap_uint<64> word3 = weight_cache[base3 + j];
+                ap_uint<64> word0 = wl[j];
+                ap_uint<64> word1 = wl[8 + j];
+                ap_uint<64> word2 = wl[16 + j];
+                ap_uint<64> word3 = wl[24 + j];
                 for (int k = 0; k < 4; k++) {
                     #pragma HLS unroll
                     ap_int<16> w0 = (ap_int<16>)word0(k * 16 + 15, k * 16);
@@ -378,6 +426,12 @@ void kv_projection(
                         partial[tok][3][j * 4 + k] = (c == 0 ? ap_int<35>(0) : partial[tok][3][j * 4 + k]) + w3 * e;
                     }
                 }
+            }
+            if (m == 4) {
+                m = 0;
+                ++q5;
+            } else {
+                ++m;
             }
 
             if (c == 3) {
@@ -545,6 +599,7 @@ void engram_fpga_top(
     const ap_int<64> mult_0,
     const ap_int<64> mult_1,
     const ap_int<64> mult_2,
+    const int load_w,  // 0: the projection weights are still on chip from an earlier call
     tapa::mmap<int> token_id_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> embed_mem,
     tapa::mmaps<vec16s_t, KV_WEIGHT_CHANNELS> kv_weight_mem,
@@ -602,10 +657,10 @@ void engram_fpga_top(
         )
         // Stage 5: 8 KV weight channel reads (streamed once; cached in URAM by kv_projection)
         .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
-            read_kv_proj_weights, kv_weight_mem, kv_weight_fifos
+            read_kv_proj_weights, load_w, kv_weight_mem, kv_weight_fifos
         )
         .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
-            read_kv_proj_weights, kv_weight_mem_b, kv_weight_fifos_b
+            read_kv_proj_weights, load_w, kv_weight_mem_b, kv_weight_fifos_b
         )
         // Stage 6: Seed the reduction chain with zeros
         .invoke<tapa::join>(
@@ -615,7 +670,7 @@ void engram_fpga_top(
         // Instance h reads: kv_weight_fifos[h], head_embed_lo[h], head_embed_hi[h], kv_chain[h]
         // Instance h writes: kv_chain[h+1]
         .invoke<tapa::join, KV_WEIGHT_CHANNELS>(
-            kv_projection, L,
+            kv_projection, L, load_w,
             kv_weight_fifos, kv_weight_fifos_b, head_embed_lo, head_embed_hi,
             kv_chain, kv_chain
         )
