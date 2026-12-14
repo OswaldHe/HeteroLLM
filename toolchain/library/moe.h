@@ -135,15 +135,26 @@ private:
     float route_scale_;
 };
 
+/// grouped = true (ffn="grouped"): the dense kernel reads each resident expert's weights once per
+/// call for all the call's tokens that selected it (pairs grouped by expert, up to 16 per pass)
+/// instead of once per (token, expert) pair; the outputs are bitwise the same.
 class ExpertFFN : public ApplyMem<ExpertBank, ExpertSel, NoData, TokenBatch, MoEOutput, RetMode::INDEX> {
 public:
-    ExpertFFN() { HETEROLLM_NATIVE_DENSE(); }
+    explicit ExpertFFN(bool grouped = false) : grouped_(grouped) { HETEROLLM_NATIVE_DENSE(); }
+    bool grouped() const { return grouped_; }
 
 protected:
     void run_ref_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
 #ifdef HETEROLLM_WITH_HIP
     void run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
+    void run_grouped_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y);
+    void run_pairs_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y);
 #endif
+
+private:
+    bool grouped_;
+    std::vector<int32_t> slot_host_;  ///< global expert id -> resident slot (-1), per bank version
+    uint64_t slot_version_ = ~0ull;
 };
 
 using RouteTopK = Fused<RouterScoring, GroupedTopK>;

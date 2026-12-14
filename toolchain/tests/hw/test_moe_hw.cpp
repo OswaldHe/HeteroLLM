@@ -1,6 +1,7 @@
 // Native MoE kernels against the functional definition: HIP kernels (HIP=1)
 // and the U55C kernel through TAPA (TAPA=1; csim unless HETEROLLM_MOE_BITSTREAM).
 #include <cmath>
+#include <map>
 #include <cstdlib>
 
 #include "doctest.h"
@@ -67,6 +68,37 @@ TEST_CASE("hw: HIP kernels of the MoE pipeline match the functional definition")
     CHECK(field_of<int32_t>(g, "ret_index") == field_of<int32_t>(ref, "ret_index"));
     check_close(field_of<float>(g, "ret_index", 1), field_of<float>(ref, "ret_index", 1), 1e-5);
     check_close(field_of<float>(g, "output"), field_of<float>(ref, "output"), 1e-3);
+}
+
+TEST_CASE("hw: the grouped HIP expert FFN gives the per-pair FFN's outputs bit for bit") {
+    if (!hip::available()) {
+        MESSAGE("no HIP GPU visible: skipped");
+        return;
+    }
+    runtime::register_library();
+    DeviceGuard guard;
+    hip::install(0);
+    // route_to_resident: every token picks the first resident experts (chunks of 16 pairs per
+    // expert); without it, few pairs share an expert; the second case is the paper-size layer.
+    for (const auto& [num, tokens] :
+         {std::pair<std::map<std::string, double>, size_t>{{{"hidden", 1024}, {"inter", 512}, {"experts", 64}, {"resident", 16},
+                                                            {"route_to_resident", 1}}, 37},
+          {{{"hidden", 1024}, {"inter", 512}, {"experts", 64}, {"resident", 16}}, 37},
+          {{{"resident", 32}}, 48}}) {
+        runtime::Params p;
+        p.num = num;
+        CAPTURE(tokens);
+        Plan dense;
+        {
+            Pipeline probe = runtime::Registry::get().at("moe").make(p);
+            dense = probe.uniform_plan(Location::DENSE);
+        }
+        Pipeline a = run(p, tokens, &dense);
+        p.str["ffn"] = "grouped";
+        Pipeline g = run(p, tokens, &dense);
+        CHECK(field_of<int32_t>(g, "ret_index") == field_of<int32_t>(a, "ret_index"));
+        CHECK(field_of<float>(g, "output") == field_of<float>(a, "output"));
+    }
 }
 
 #ifdef HETEROLLM_WITH_TAPA

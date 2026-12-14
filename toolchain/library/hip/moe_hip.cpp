@@ -7,7 +7,9 @@
  */
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "../moe.h"
 
@@ -23,8 +25,8 @@ void check(hipError_t e, const char* what) {
 }
 
 void* scratch(int slot, size_t bytes) {
-    static thread_local void* ptr[4] = {};
-    static thread_local size_t cap[4] = {};
+    static thread_local void* ptr[12] = {};
+    static thread_local size_t cap[12] = {};
     if (bytes > cap[slot]) {
         if (ptr[slot]) check(hipFree(ptr[slot]), "hipFree(scratch)");
         check(hipMalloc(&ptr[slot], bytes), "hipMalloc(scratch)");
@@ -194,6 +196,283 @@ __global__ void ffn_out(const int16_t* iq, const float* is, const int16_t* w2, c
     if (lane == 0) y[idx] = out;
 }
 
+// ---- grouped expert FFN (ffn="grouped"): the call's (token, expert) pairs are sorted by resident
+// expert into chunks of up to kP. One lane per weight row streams the row once (16-byte loads)
+// for every pair of its chunk, whose int16 activations sit in LDS (broadcast reads). The dot
+// products run in FP64: every product (|.| <= 2^30) and partial sum (< 2^53) is an integer that
+// FP64 holds exactly, so they equal ffn_inter's / ffn_out's int64 sums; the float operations
+// after them are those of ffn_inter / ffn_quant / ffn_out, so the outputs are bitwise the same.
+// Each block covers a slice of the dot product; ffn_g_act / ffn_g_out add the slices in int64. ----
+constexpr int kP = 16;            // pairs per chunk
+constexpr int kWaves = 4;         // wavefronts per block
+
+__device__ inline void unpack4(const int2 v, double (&o)[4]) {
+    o[0] = static_cast<double>(static_cast<int16_t>(v.x & 0xffff));
+    o[1] = static_cast<double>(static_cast<int16_t>(static_cast<unsigned>(v.x) >> 16));
+    o[2] = static_cast<double>(static_cast<int16_t>(v.y & 0xffff));
+    o[3] = static_cast<double>(static_cast<int16_t>(static_cast<unsigned>(v.y) >> 16));
+}
+
+__device__ inline double wave_sum(double v) {  // exact: integer values below 2^53
+    for (int off = kWave / 2; off > 0; off >>= 1) v += __shfl_down(v, off, kWave);
+    return v;
+}
+
+// grid (chunk of this class, row block of I, slice of H): part1/3[slice][pair][row]. A wavefront
+// takes RPW rows; its lanes read 4 consecutive weights each (coalesced), the chunk's NP token
+// rows come from LDS, and each (row, pair) sum ends in one wavefront reduction.
+template <int NP, int RPW>
+__global__ void ffn_g_w13(const int16_t* x, const int16_t* w1, const int16_t* w3, const int32_t* chunks,
+                          const int32_t* class_chunks, const int32_t* pair_tk, int K, int I, int H, int slice, int P,
+                          long long* part1, long long* part3) {
+    extern __shared__ int16_t xl[];  // [NP][slice]
+    const int ci = class_chunks[blockIdx.x];
+    const int rel = chunks[3 * ci], p0 = chunks[3 * ci + 1], np = chunks[3 * ci + 2];
+    const int s = static_cast<int>(blockIdx.z), h0 = s * slice, hn = min(slice, H - h0);
+    for (int i = threadIdx.x; i < NP * slice; i += blockDim.x) {
+        const int p = i / slice, d = i % slice;
+        xl[i] = (p < np && d < hn) ? x[static_cast<size_t>(pair_tk[p0 + p] / K) * H + h0 + d] : int16_t(0);
+    }
+    __syncthreads();
+    const int wave = threadIdx.x / kWave, lane = threadIdx.x % kWave;
+    const int r0 = (static_cast<int>(blockIdx.y) * kWaves + wave) * RPW;
+    const int16_t* a[RPW];
+    const int16_t* c[RPW];
+#pragma unroll
+    for (int q = 0; q < RPW; ++q) {
+        const int r = min(r0 + q, I - 1);
+        a[q] = w1 + (static_cast<size_t>(rel) * I + r) * H + h0;
+        c[q] = w3 + (static_cast<size_t>(rel) * I + r) * H + h0;
+    }
+    double s1[RPW][NP], s3[RPW][NP];
+#pragma unroll
+    for (int q = 0; q < RPW; ++q)
+#pragma unroll
+        for (int p = 0; p < NP; ++p) s1[q][p] = s3[q][p] = 0.0;
+    for (int col = lane * 4; col < hn; col += 4 * kWave) {
+        double wa[RPW][4], wc[RPW][4];
+#pragma unroll
+        for (int q = 0; q < RPW; ++q) {
+            unpack4(*reinterpret_cast<const int2*>(a[q] + col), wa[q]);
+            unpack4(*reinterpret_cast<const int2*>(c[q] + col), wc[q]);
+        }
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            double xv[4];
+            unpack4(*reinterpret_cast<const int2*>(xl + p * slice + col), xv);
+#pragma unroll
+            for (int q = 0; q < RPW; ++q)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    s1[q][p] = fma(xv[j], wa[q][j], s1[q][p]);
+                    s3[q][p] = fma(xv[j], wc[q][j], s3[q][p]);
+                }
+        }
+    }
+#pragma unroll
+    for (int q = 0; q < RPW; ++q)
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            const double v1 = wave_sum(s1[q][p]), v3 = wave_sum(s3[q][p]);
+            if (lane == 0 && p < np && r0 + q < I) {
+                const size_t o = (static_cast<size_t>(s) * P + p0 + p) * I + r0 + q;
+                part1[o] = static_cast<long long>(v1);
+                part3[o] = static_cast<long long>(v3);
+            }
+        }
+}
+
+constexpr int kRowsPerBlock = 256;  // ffn_g_*_rows: one row per lane
+
+__device__ inline void unpack8(const int4 v, double (&o)[8]) {
+    const int w[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        o[2 * i] = static_cast<double>(static_cast<int16_t>(w[i] & 0xffff));
+        o[2 * i + 1] = static_cast<double>(static_cast<int16_t>(static_cast<unsigned>(w[i]) >> 16));
+    }
+}
+
+// Chunks of 8-16 pairs: one lane per weight row (16-byte loads along the row, no cross-lane
+// reduction); grid (chunk of this class, block of kRowsPerBlock rows of I, slice of H).
+template <int NP>
+__global__ void ffn_g_w13_rows(const int16_t* x, const int16_t* w1, const int16_t* w3, const int32_t* chunks,
+                          const int32_t* class_chunks, const int32_t* pair_tk, int K, int I, int H, int slice, int P,
+                          long long* part1, long long* part3) {
+    extern __shared__ int16_t xl[];  // [NP][slice]
+    const int ci = class_chunks[blockIdx.x];
+    const int rel = chunks[3 * ci], p0 = chunks[3 * ci + 1], np = chunks[3 * ci + 2];
+    const int s = static_cast<int>(blockIdx.z), h0 = s * slice, hn = min(slice, H - h0);
+    for (int i = threadIdx.x; i < NP * slice; i += blockDim.x) {
+        const int p = i / slice, d = i % slice;
+        xl[i] = (p < np && d < hn) ? x[static_cast<size_t>(pair_tk[p0 + p] / K) * H + h0 + d] : int16_t(0);
+    }
+    __syncthreads();
+    const int r = static_cast<int>(blockIdx.y) * kRowsPerBlock + static_cast<int>(threadIdx.x);
+    if (r >= I) return;
+    const int16_t* a = w1 + (static_cast<size_t>(rel) * I + r) * H + h0;
+    const int16_t* c = w3 + (static_cast<size_t>(rel) * I + r) * H + h0;
+    double s1[NP], s3[NP];
+#pragma unroll
+    for (int p = 0; p < NP; ++p) s1[p] = s3[p] = 0.0;
+    for (int d = 0; d < hn; d += 8) {
+        double wa[8], wc[8];
+        unpack8(*reinterpret_cast<const int4*>(a + d), wa);
+        unpack8(*reinterpret_cast<const int4*>(c + d), wc);
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            double xv[8];
+            unpack8(*reinterpret_cast<const int4*>(xl + p * slice + d), xv);
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                s1[p] = fma(xv[j], wa[j], s1[p]);
+                s3[p] = fma(xv[j], wc[j], s3[p]);
+            }
+        }
+    }
+#pragma unroll
+    for (int p = 0; p < NP; ++p)
+        if (p < np) {
+            const size_t o = (static_cast<size_t>(s) * P + p0 + p) * I + r;
+            part1[o] = static_cast<long long>(s1[p]);
+            part3[o] = static_cast<long long>(s3[p]);
+        }
+}
+
+// Chunks of 8-16 pairs, W2 rows: as ffn_g_w13_rows.
+template <int NP>
+__global__ void ffn_g_w2_rows(const int16_t* iq, const int16_t* w2, const int32_t* chunks, const int32_t* class_chunks,
+                         const int32_t* pair_tk, int I, int H, int slice, int P, long long* part2) {
+    extern __shared__ int16_t ql[];  // [NP][slice]
+    const int ci = class_chunks[blockIdx.x];
+    const int rel = chunks[3 * ci], p0 = chunks[3 * ci + 1], np = chunks[3 * ci + 2];
+    const int s = static_cast<int>(blockIdx.z), i0 = s * slice, in = min(slice, I - i0);
+    for (int i = threadIdx.x; i < NP * slice; i += blockDim.x) {
+        const int p = i / slice, c = i % slice;
+        ql[i] = (p < np && c < in) ? iq[static_cast<size_t>(pair_tk[p0 + p]) * I + i0 + c] : int16_t(0);
+    }
+    __syncthreads();
+    const int h = static_cast<int>(blockIdx.y) * kRowsPerBlock + static_cast<int>(threadIdx.x);
+    if (h >= H) return;
+    const int16_t* o = w2 + (static_cast<size_t>(rel) * H + h) * I + i0;
+    double s2[NP];
+#pragma unroll
+    for (int p = 0; p < NP; ++p) s2[p] = 0.0;
+    for (int c = 0; c < in; c += 8) {
+        double wv[8];
+        unpack8(*reinterpret_cast<const int4*>(o + c), wv);
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            double qv[8];
+            unpack8(*reinterpret_cast<const int4*>(ql + p * slice + c), qv);
+#pragma unroll
+            for (int j = 0; j < 8; ++j) s2[p] = fma(qv[j], wv[j], s2[p]);
+        }
+    }
+#pragma unroll
+    for (int p = 0; p < NP; ++p)
+        if (p < np) part2[(static_cast<size_t>(s) * P + p0 + p) * H + h] = static_cast<long long>(s2[p]);
+}
+
+// One thread per (pair, intermediate row): the slices' sums, then silu(f1) * f3 as ffn_inter.
+__global__ void ffn_g_act(const long long* part1, const long long* part3, const int32_t* slices_of,
+                          const int32_t* pair_tk, const float* dq, const float* xs, float* inter, int P, int I) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= static_cast<size_t>(P) * I) return;
+    const int pos = static_cast<int>(i / I), r = static_cast<int>(i % I);
+    long long a1 = 0, a3 = 0;
+    for (int s = 0; s < slices_of[2 * pos]; ++s) {
+        a1 += part1[static_cast<size_t>(s) * P * I + i];
+        a3 += part3[static_cast<size_t>(s) * P * I + i];
+    }
+    const float f1 = __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(a1), dq[0]), *xs), dq[1]);
+    const float f3 = __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(a3), dq[2]), *xs), dq[3]);
+    inter[static_cast<size_t>(pair_tk[pos]) * I + r] = __fmul_rn(__fmul_rn(f1, sigmoid_dev(f1)), f3);
+}
+
+// One block per pair: ffn_quant of that pair's (token, slot).
+__global__ void ffn_g_quant(const float* inter, const int32_t* pair_tk, int16_t* iq, float* is, int I) {
+    __shared__ float sh[256];
+    const size_t tk = static_cast<size_t>(pair_tk[blockIdx.x]);
+    const float* v = inter + tk * I;
+    float m = 0.0f;
+    for (int i = threadIdx.x; i < I; i += blockDim.x) m = fmaxf(m, fabsf(v[i]));
+    sh[threadIdx.x] = m;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) sh[threadIdx.x] = fmaxf(sh[threadIdx.x], sh[threadIdx.x + s]);
+        __syncthreads();
+    }
+    const float scale = sh[0] > 0.0f ? __fdiv_rn(sh[0], 32767.0f) : 1.0f, inv = __fdiv_rn(1.0f, scale);
+    for (int i = threadIdx.x; i < I; i += blockDim.x) iq[tk * I + i] = quant_dev(v[i], inv);
+    if (threadIdx.x == 0) is[tk] = scale;
+}
+
+// grid (chunk of this class, row block of H, slice of I): part2[slice][pair][output row], laid
+// out as ffn_g_w13.
+template <int NP, int RPW>
+__global__ void ffn_g_w2(const int16_t* iq, const int16_t* w2, const int32_t* chunks, const int32_t* class_chunks,
+                         const int32_t* pair_tk, int I, int H, int slice, int P, long long* part2) {
+    extern __shared__ int16_t ql[];  // [NP][slice]
+    const int ci = class_chunks[blockIdx.x];
+    const int rel = chunks[3 * ci], p0 = chunks[3 * ci + 1], np = chunks[3 * ci + 2];
+    const int s = static_cast<int>(blockIdx.z), i0 = s * slice, in = min(slice, I - i0);
+    for (int i = threadIdx.x; i < NP * slice; i += blockDim.x) {
+        const int p = i / slice, c = i % slice;
+        ql[i] = (p < np && c < in) ? iq[static_cast<size_t>(pair_tk[p0 + p]) * I + i0 + c] : int16_t(0);
+    }
+    __syncthreads();
+    const int wave = threadIdx.x / kWave, lane = threadIdx.x % kWave;
+    const int r0 = (static_cast<int>(blockIdx.y) * kWaves + wave) * RPW;
+    const int16_t* o[RPW];
+#pragma unroll
+    for (int q = 0; q < RPW; ++q) o[q] = w2 + (static_cast<size_t>(rel) * H + min(r0 + q, H - 1)) * I + i0;
+    double s2[RPW][NP];
+#pragma unroll
+    for (int q = 0; q < RPW; ++q)
+#pragma unroll
+        for (int p = 0; p < NP; ++p) s2[q][p] = 0.0;
+    for (int col = lane * 4; col < in; col += 4 * kWave) {
+        double wv[RPW][4];
+#pragma unroll
+        for (int q = 0; q < RPW; ++q) unpack4(*reinterpret_cast<const int2*>(o[q] + col), wv[q]);
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            double qv[4];
+            unpack4(*reinterpret_cast<const int2*>(ql + p * slice + col), qv);
+#pragma unroll
+            for (int q = 0; q < RPW; ++q)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) s2[q][p] = fma(qv[j], wv[q][j], s2[q][p]);
+        }
+    }
+#pragma unroll
+    for (int q = 0; q < RPW; ++q)
+#pragma unroll
+        for (int p = 0; p < NP; ++p) {
+            const double v = wave_sum(s2[q][p]);
+            if (lane == 0 && p < np && r0 + q < H) part2[(static_cast<size_t>(s) * P + p0 + p) * H + r0 + q] = static_cast<long long>(v);
+        }
+}
+
+// One thread per (token, output row): the sum over the selected resident experts in order, as ffn_out.
+__global__ void ffn_g_out(const long long* part2, const int32_t* slices_of, const int32_t* pos_of, const float* is, const float* rw,
+                          const float* dq, float* y, int N, int K, int H, int P) {
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= static_cast<size_t>(N) * H) return;
+    const int t = static_cast<int>(idx / H), h = static_cast<int>(idx % H);
+    float out = 0.0f;
+    for (int k = 0; k < K; ++k) {
+        const size_t tk = static_cast<size_t>(t) * K + k;
+        const int pos = pos_of[tk];
+        if (pos < 0) continue;
+        long long acc = 0;
+        for (int s = 0; s < slices_of[2 * pos + 1]; ++s) acc += part2[(static_cast<size_t>(s) * P + pos) * H + h];
+        out = __fadd_rn(out, __fmul_rn(rw[tk], __fadd_rn(__fmul_rn(__fmul_rn(static_cast<float>(acc), dq[4]), is[tk]), dq[5])));
+    }
+    y[idx] = out;
+}
+
 }  // namespace
 
 void RouterQuantizer::run_dense_kernel(const ExpertBank& b, RouterTable& r) {
@@ -231,7 +510,147 @@ void GroupedTopK::run_dense_kernel(const RouterScore& s, ExpertSel& sel) {
     check(hipGetLastError(), "grouped_topk");
 }
 
+void ExpertFFN::run_grouped_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
+    const size_t H = b.hidden(), I = b.inter(), N = x.tokens(), K = sel.dim(1), E = b.experts();
+    if (H % 8 || I % 8) throw NotImplementedError("moe grouped FFN: hidden and inter must be multiples of 8");
+    y.resize({N, H});
+    if (N == 0) return;
+    if (slot_version_ != b.version()) {  // global expert id -> resident slot
+        const auto ids = b.field_to_vector<int32_t>(3);
+        slot_host_.assign(E, -1);
+        for (size_t r = 0; r < ids.size(); ++r) slot_host_.at(static_cast<size_t>(ids[r])) = static_cast<int32_t>(r);
+        slot_version_ = b.version();
+    }
+    // The call's (token, slot k) pairs with a resident expert, sorted by expert, in chunks of up
+    // to kP; chunks by size class (1, 2, 4, 8, 16 pairs) for the kernels' unrolled pair loops.
+    std::vector<int32_t> sel_ids(N * K), pos_of(N * K, -1), pair_tk, chunks;
+    check(hipMemcpy(sel_ids.data(), sel.data(here()), N * K * sizeof(int32_t), hipMemcpyDeviceToHost), "ids D2H");
+    std::vector<std::vector<int32_t>> by_rel(b.resident());
+    for (size_t tk = 0; tk < N * K; ++tk) {
+        const int rel = slot_host_.at(static_cast<size_t>(sel_ids[tk]));
+        if (rel >= 0) by_rel[static_cast<size_t>(rel)].push_back(static_cast<int32_t>(tk));
+    }
+    constexpr int kClasses[5] = {1, 2, 4, 8, 16};
+    std::vector<int32_t> by_class[5];
+    for (size_t rel = 0; rel < by_rel.size(); ++rel)
+        for (size_t i = 0; i < by_rel[rel].size(); i += kP) {
+            const size_t n = std::min<size_t>(kP, by_rel[rel].size() - i);
+            int cl = 0;
+            while (kClasses[cl] < static_cast<int>(n)) ++cl;
+            by_class[cl].push_back(static_cast<int32_t>(chunks.size() / 3));
+            chunks.push_back(static_cast<int32_t>(rel));
+            chunks.push_back(static_cast<int32_t>(pair_tk.size()));
+            chunks.push_back(static_cast<int32_t>(n));
+            for (size_t j = 0; j < n; ++j) {
+                pos_of[static_cast<size_t>(by_rel[rel][i + j])] = static_cast<int32_t>(pair_tk.size());
+                pair_tk.push_back(by_rel[rel][i + j]);
+            }
+        }
+    const size_t P = pair_tk.size(), C = chunks.size() / 3;
+    if (P == 0) {  // no selected expert is resident: zero output
+        check(hipMemset(y.data(here()), 0, N * H * sizeof(float)), "hipMemset");
+        return;
+    }
+    if (P == 1) return run_pairs_(b, sel, x, y);  // nothing to share: the per-pair kernels are faster
+    std::vector<int32_t> class_list;
+    size_t class_off[6] = {0};
+    for (int cl = 0; cl < 5; ++cl) {
+        class_list.insert(class_list.end(), by_class[cl].begin(), by_class[cl].end());
+        class_off[cl + 1] = class_list.size();
+    }
+    auto* d_pos = static_cast<int32_t*>(scratch(4, N * K * sizeof(int32_t)));
+    auto* d_tk = static_cast<int32_t*>(scratch(5, P * sizeof(int32_t)));
+    auto* d_chunks = static_cast<int32_t*>(scratch(6, chunks.size() * sizeof(int32_t)));
+    auto* d_class = static_cast<int32_t*>(scratch(10, class_list.size() * sizeof(int32_t)));
+    check(hipMemcpy(d_pos, pos_of.data(), N * K * sizeof(int32_t), hipMemcpyHostToDevice), "pos H2D");
+    check(hipMemcpy(d_tk, pair_tk.data(), P * sizeof(int32_t), hipMemcpyHostToDevice), "pairs H2D");
+    check(hipMemcpy(d_chunks, chunks.data(), chunks.size() * sizeof(int32_t), hipMemcpyHostToDevice), "chunks H2D");
+    check(hipMemcpy(d_class, class_list.data(), class_list.size() * sizeof(int32_t), hipMemcpyHostToDevice), "classes H2D");
+    // Per size class: rows per wavefront and dot-product slices (the class's token rows in LDS,
+    // at most 32 KB); each pair adds its class's slices (slices_of: W1/W3, W2).
+    constexpr int kRpw[5] = {4, 4, 4, 2, 1};
+    auto slices = [](size_t len, int np) {
+        const size_t cap = static_cast<size_t>(16384 / np), S = (len + cap - 1) / cap;
+        const size_t sl = ((len + S - 1) / S + 255) / 256 * 256;
+        return std::pair<size_t, size_t>{std::min(sl, len), (len + std::min(sl, len) - 1) / std::min(sl, len)};
+    };
+    size_t S1max = 1, S2max = 1;
+    std::vector<int32_t> slices_of(2 * P);
+    for (int cl = 0; cl < 5; ++cl) {
+        const size_t s1 = slices(H, kClasses[cl]).second, s2 = slices(I, kClasses[cl]).second;
+        for (size_t i = class_off[cl]; i < class_off[cl + 1]; ++i) {
+            const int ci = class_list[i];
+            for (int j = 0; j < chunks[3 * ci + 2]; ++j) {
+                slices_of[2 * static_cast<size_t>(chunks[3 * ci + 1] + j)] = static_cast<int32_t>(s1);
+                slices_of[2 * static_cast<size_t>(chunks[3 * ci + 1] + j) + 1] = static_cast<int32_t>(s2);
+            }
+            S1max = std::max(S1max, s1);
+            S2max = std::max(S2max, s2);
+        }
+    }
+    auto* d_slices = static_cast<int32_t*>(scratch(11, 2 * P * sizeof(int32_t)));
+    check(hipMemcpy(d_slices, slices_of.data(), 2 * P * sizeof(int32_t), hipMemcpyHostToDevice), "slices H2D");
+    auto* part1 = static_cast<long long*>(scratch(7, S1max * P * I * sizeof(long long)));
+    auto* part3 = static_cast<long long*>(scratch(8, S1max * P * I * sizeof(long long)));
+    auto* part2 = static_cast<long long*>(scratch(9, S2max * P * H * sizeof(long long)));
+    auto* inter = static_cast<float*>(scratch(1, N * K * I * sizeof(float)));
+    auto* iq = static_cast<int16_t*>(scratch(2, N * K * I * sizeof(int16_t)));
+    auto* is = static_cast<float*>(scratch(3, N * K * sizeof(float)));
+    const float* dq = b.field_data<float>(6, here());
+    const float* xs = x.field_data<float>(2, here());
+    const int16_t* xq = x.field_data<int16_t>(1, here());
+    const int16_t *w1 = b.data(here()), *w3 = b.field_data<int16_t>(1, here()), *w2 = b.field_data<int16_t>(2, here());
+    const int iK = static_cast<int>(K), iI = static_cast<int>(I), iH = static_cast<int>(H), iP = static_cast<int>(P);
+    const int threads = kWaves * kWave;
+    for (int cl = 0; cl < 5; ++cl) {
+        const unsigned n = static_cast<unsigned>(class_off[cl + 1] - class_off[cl]);
+        if (!n) continue;
+        const int32_t* list = d_class + class_off[cl];
+        const auto [sl, S] = slices(H, kClasses[cl]);
+        const unsigned rows = static_cast<unsigned>(kWaves * kRpw[cl]);
+        const dim3 g(n, static_cast<unsigned>((I + rows - 1) / rows), static_cast<unsigned>(S));
+        const dim3 gr(n, static_cast<unsigned>((I + kRowsPerBlock - 1) / kRowsPerBlock), static_cast<unsigned>(S));
+        const size_t lds = static_cast<size_t>(kClasses[cl]) * sl * sizeof(int16_t);
+        const int isl = static_cast<int>(sl);
+        switch (cl) {
+            case 0: ffn_g_w13<1, 4><<<g, threads, lds>>>(xq, w1, w3, d_chunks, list, d_tk, iK, iI, iH, isl, iP, part1, part3); break;
+            case 1: ffn_g_w13<2, 4><<<g, threads, lds>>>(xq, w1, w3, d_chunks, list, d_tk, iK, iI, iH, isl, iP, part1, part3); break;
+            case 2: ffn_g_w13<4, 4><<<g, threads, lds>>>(xq, w1, w3, d_chunks, list, d_tk, iK, iI, iH, isl, iP, part1, part3); break;
+            case 3: ffn_g_w13_rows<8><<<gr, kRowsPerBlock, lds>>>(xq, w1, w3, d_chunks, list, d_tk, iK, iI, iH, isl, iP, part1, part3); break;
+            default: ffn_g_w13_rows<16><<<gr, kRowsPerBlock, lds>>>(xq, w1, w3, d_chunks, list, d_tk, iK, iI, iH, isl, iP, part1, part3); break;
+        }
+    }
+    ffn_g_act<<<grid(P * I), 256>>>(part1, part3, d_slices, d_tk, dq, xs, inter, iP, iI);
+    ffn_g_quant<<<static_cast<unsigned>(P), 256>>>(inter, d_tk, iq, is, iI);
+    for (int cl = 0; cl < 5; ++cl) {
+        const unsigned n = static_cast<unsigned>(class_off[cl + 1] - class_off[cl]);
+        if (!n) continue;
+        const int32_t* list = d_class + class_off[cl];
+        const auto [sl, S] = slices(I, kClasses[cl]);
+        const unsigned rows = static_cast<unsigned>(kWaves * kRpw[cl]);
+        const dim3 g(n, static_cast<unsigned>((H + rows - 1) / rows), static_cast<unsigned>(S));
+        const dim3 gr(n, static_cast<unsigned>((H + kRowsPerBlock - 1) / kRowsPerBlock), static_cast<unsigned>(S));
+        const size_t lds = static_cast<size_t>(kClasses[cl]) * sl * sizeof(int16_t);
+        const int isl = static_cast<int>(sl);
+        switch (cl) {
+            case 0: ffn_g_w2<1, 4><<<g, threads, lds>>>(iq, w2, d_chunks, list, d_tk, iI, iH, isl, iP, part2); break;
+            case 1: ffn_g_w2<2, 4><<<g, threads, lds>>>(iq, w2, d_chunks, list, d_tk, iI, iH, isl, iP, part2); break;
+            case 2: ffn_g_w2<4, 4><<<g, threads, lds>>>(iq, w2, d_chunks, list, d_tk, iI, iH, isl, iP, part2); break;
+            case 3: ffn_g_w2_rows<8><<<gr, kRowsPerBlock, lds>>>(iq, w2, d_chunks, list, d_tk, iI, iH, isl, iP, part2); break;
+            default: ffn_g_w2_rows<16><<<gr, kRowsPerBlock, lds>>>(iq, w2, d_chunks, list, d_tk, iI, iH, isl, iP, part2); break;
+        }
+    }
+    ffn_g_out<<<grid(N * H), 256>>>(part2, d_slices, d_pos, is, sel.field_data<float>(1, here()), dq, y.data(here()),
+                                     static_cast<int>(N), iK, iH, iP);
+    check(hipGetLastError(), "grouped expert ffn");
+}
+
 void ExpertFFN::run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
+    if (grouped_) run_grouped_(b, sel, x, y);
+    else run_pairs_(b, sel, x, y);
+}
+
+void ExpertFFN::run_pairs_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
     const size_t H = b.hidden(), I = b.inter(), N = x.tokens(), K = sel.dim(1), E = b.experts(), R = b.resident();
     if (E > 1024) throw NotImplementedError("moe HIP kernels: at most 1024 experts");
     y.resize({N, H});
