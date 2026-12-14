@@ -36,7 +36,7 @@ functional definition running on the host.
 .
 ├── toolchain/                  # the HeteroLLM framework (see toolchain/README.md)
 │   ├── frontend/include/       # C++ development interface: data types, stages, compose_pipe, perf counters
-│   ├── runtime/                # strategy database, scheduler, registry, pybind11 core
+│   ├── runtime/                # strategy database, scheduler, token-stream scheduling, registry, pybind11 core
 │   ├── library/                # kernel library: dsa, lserve, seer, bm25_rag, hmt, engram, moe
 │   │   ├── hip/                #   MI210 kernels (dense handler)
 │   │   └── fpga/               #   U55C wrappers: TAPA simulation or XRT with an .xclbin (dataflow handler)
@@ -142,6 +142,25 @@ cd toolchain && PYTHONPATH=python HETEROLLM_HL_COUNT=build/hl_count python tools
   prints the mapping it deploys, the latency and energy, and the speedup and
   energy reduction over GPU-only.
 
+**Schedule tokens that arrive over time.** `runtime/stream.h` runs a pipeline
+on queries that arrive one by one, such as decode tokens of independent
+requests. It processes them in groups as they come, instead of waiting for one
+batch. `hl_stream` applies it to the MoE layer and compares three policies on
+the board:
+- **GPU-only:** continuous batching on the GPU.
+- **Static:** each group's router goes to the faster unit, one unit at a time.
+- **Dynamic:** the FPGA routes arrived tokens while the GPU runs the expert
+  FFNs of earlier groups.
+
+```bash
+make HIP=1 TAPA=1 stream
+HETEROLLM_XRT_DEVICE=<n> ./build-hip-tapa/hl_stream --tokens 128 --resident 32 \
+    --bitstream $PWD/../kernels/moe/moe_router.xclbin --arrival burst,poisson:100 --out moe_stream.json
+```
+
+`--arrival` takes a burst (every token at once) or a Poisson stream with the
+given mean gap in µs. `HETEROLLM_XRT_DEVICE` is the U55C's XRT device index.
+
 ## FPGA Kernels and Bitstreams
 
 Each kernel is a fused ComputeRel+Retrieval stage, except MoE's router +
@@ -220,13 +239,45 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
   runs the int16 indexer.
+- **SeerAttention-R:** the GPU's block-sparse attention takes 97% of a
+  top-k step with this repository's GPU kernels. Even a zero-cost FPGA stage
+  therefore gains at most 1.03x for top-k; for threshold the cap is 1.19x /
+  1.07x / 1.01x at 16K / 64K / 256K tokens. Without P2P, each FPGA call also
+  moves the query and the ids by DMA (about 14 µs each). On the board, top-k
+  measures 1.00–1.02x and threshold 1.07x / 1.02x / 1.00x.
 - **MoE:** the router table (256 experts x 7168) is prepared once and stays
-  in FPGA HBM; per step the FPGA scores the tokens' int16 hidden states and
-  returns the 8 selected experts and their weights, and the GPU runs the
-  expert FFNs. From 128 tokens the GPU's router is faster and the FFNs
-  dominate the step, so the explorer keeps it on the GPU. The kernel that
-  also runs the expert FFNs streams each selected expert's weights (88 MB)
-  per token and is slower than the GPU at every size.
+  in FPGA HBM. Per step, the FPGA scores the tokens' int16 hidden states and
+  returns the 8 selected experts and their weights. The GPU runs the expert
+  FFNs. From 128 tokens the GPU's router is faster and the FFNs dominate the
+  step, so the explorer keeps everything on the GPU. The kernel that also
+  runs the expert FFNs streams each selected expert's weights (88 MB) per
+  token, so it is slower than the GPU at every size.
+
+### MoE With Tokens Arriving Over Time
+
+The rows below come from `hl_stream` on the board, with 32 resident experts. Each
+cell gives the time for all tokens to finish (makespan) and the mean latency
+per token, from arrival to output. The dynamic policy routes groups of up to
+16 tokens on the FPGA. Every policy's outputs match one full GPU batch.
+
+| Tokens | Arrival | GPU-only | HeteroLLM (dynamic) | Makespan speedup | Mean latency reduction |
+| --- | --- | --- | --- | --- | --- |
+| 128 | burst | 15.1 / 15.1 ms | 15.2 / 8.5 ms | 0.99x | 1.78x |
+| | Poisson, 50 µs gap | 16.5 / 8.9 ms | 15.3 / 5.7 ms | 1.08x | 1.55x |
+| | Poisson, 100 µs | 17.8 / 5.3 ms | 15.5 / 3.0 ms | 1.15x | 1.78x |
+| | Poisson, 150 µs | 20.0 / 2.6 ms | 18.6 / 1.0 ms | 1.07x | 2.59x |
+| | Poisson, 300 µs | 36.7 / 1.07 ms | 36.0 / 0.52 ms | 1.02x | 2.06x |
+| 512 | burst | 59.3 / 59.3 ms | 60.9 / 31.7 ms | 0.97x | 1.87x |
+| | Poisson, 50 µs | 62.0 / 32.8 ms | 61.1 / 19.5 ms | 1.02x | 1.68x |
+| | Poisson, 100 µs | 64.9 / 13.8 ms | 61.0 / 7.5 ms | 1.06x | 1.85x |
+| | Poisson, 150 µs | 77.8 / 3.2 ms | 76.1 / 1.1 ms | 1.02x | 2.86x |
+| | Poisson, 300 µs | 151.8 / 1.11 ms | 151.5 / 0.51 ms | 1.00x | 2.20x |
+
+The expert FFNs are about 95% of the work and cost the same per token in any
+group. Overlapping the router with them therefore shortens the makespan by at
+most 15%. Latency improves more, because a token finishes with its own group
+instead of with the whole batch. For a burst, one large GPU batch has the
+shortest makespan.
 
 ## Building FPGA Kernels
 

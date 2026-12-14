@@ -222,6 +222,23 @@ locations and migrates persistent data. Devices are reached only through
 `UnifiedRuntime` handlers, so the hardware milestones can install HIP (dense),
 XRT (DF) and P2P comm handlers without changing pipelines.
 
+**Token streams** (`runtime/stream.h`). `run_stream(arrivals, policy, ops)`
+processes queries that arrive over time (decode tokens of independent requests)
+in groups as they come. A pipeline splits into front stages
+(ComputeRel+Retrieval, on the DF or dense unit) and a back stage (ApplyMem, on
+the dense unit). Three policies:
+- `DENSE_ONLY`: continuous batching on the dense unit.
+- `STATIC`: per group, the faster front by the latency model, one unit at a time.
+- `DYNAMIC`: a DF worker thread runs the front stages of arrived queries while
+  a dense worker runs the back stage of groups routed earlier. When the DF unit
+  is busy and the model says the dense unit finishes sooner, the dense worker
+  routes queries itself.
+
+`StreamOps` binds the scheduler to stages and data. `lib::moe::TokenStream`
+does this for MoE. `tools/hl_stream.cpp` (`make stream`) calibrates the latency
+models on the installed devices, times each policy for burst or Poisson
+arrivals, and checks every policy against one full dense batch.
+
 ## Hardware backends
 
 ```bash
