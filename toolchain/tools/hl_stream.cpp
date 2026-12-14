@@ -5,7 +5,7 @@
  *        process them as they come. Times every policy on the devices installed
  *        and checks every policy's outputs against one full batch on the dense unit.
  *
- *   hl_stream [--tokens 128] [--resident 32] [--arrival burst|poisson:<mean us>|uniform:<gap us>]
+ *   hl_stream [--tokens 128] [--resident 32] [--arrival burst,poisson:<mean us>,uniform:<gap us>,...]
  *             [--seed 1] [--policies dense_only,static,dynamic] [--route-cap 16] [--apply-cap 0]
  *             [--no-steal] [--repeat 3] [--bitstream <moe_router.xclbin>] [--out result.json]
  *
@@ -172,11 +172,9 @@ int main(int argc, char** argv) {
         float ref_max = 0.0f;
         for (float v : ref_y) ref_max = std::max(ref_max, std::fabs(v));
 
-        const std::vector<double> arr = arrivals(a.arrival, N, a.seed);
         nlohmann::json out;
         out["tokens"] = N;
         out["resident"] = a.resident;
-        out["arrival"] = a.arrival;
         out["seed"] = a.seed;
         out["devices"] = {{"dense", gpu ? "hip" : "emulated"}, {"df", fpga ? "u55c" : "emulated"}};
         out["full_batch_dense_us"] = ref_run.makespan_us();
@@ -184,52 +182,60 @@ int main(int argc, char** argv) {
         for (const auto& [name, m] : {std::pair<std::string, const rt::BatchLatency*>{"front_df", &model.front_df},
                                       {"front_dense", &model.front_dense}, {"back", &model.back}})
             out["model"][name] = m->points;
-        out["results"] = nlohmann::json::array();
+        out["scenarios"] = nlohmann::json::array();
         bool ok = true;
-        for (const std::string& name : split(a.policies)) {
-            rt::StreamPolicy pol = model;
-            pol.kind = rt::StreamPolicy::kind_from(name);
-            pol.route_cap = a.route_cap;
-            pol.apply_cap = a.apply_cap;
-            pol.steal = a.steal;
-            if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
-            std::vector<double> mk, mean, p99;
-            nlohmann::json last;
-            double err = 0.0, ids_match = 0.0;
-            for (int64_t r = 0; r < a.repeat; ++r) {
-                ts.clear();
-                const rt::StreamResult res = rt::run_stream(arr, pol, ops);
-                mk.push_back(res.makespan_us());
-                mean.push_back(res.mean_latency_us());
-                p99.push_back(res.latency_percentile_us(99));
-                last = res.to_json();
-                if (r == 0) {  // outputs and selections against the full dense batch
-                    const auto y = ts.outputs();
-                    const auto ids = ts.expert_ids();
-                    for (size_t i = 0; i < y.size(); ++i) err = std::max(err, static_cast<double>(std::fabs(y[i] - ref_y[i])));
-                    err /= std::max(ref_max, 1e-30f);
-                    size_t same = 0;
-                    for (size_t i = 0; i < ids.size(); ++i) same += ids[i] == ref_ids[i];
-                    ids_match = ids.empty() ? 0.0 : static_cast<double>(same) / static_cast<double>(ids.size());
+        for (const std::string& spec : split(a.arrival)) {
+            const std::vector<double> arr = arrivals(spec, N, a.seed);
+            nlohmann::json sc;
+            sc["arrival"] = spec;
+            sc["results"] = nlohmann::json::array();
+            for (const std::string& name : split(a.policies)) {
+                rt::StreamPolicy pol = model;
+                pol.kind = rt::StreamPolicy::kind_from(name);
+                pol.route_cap = a.route_cap;
+                pol.apply_cap = a.apply_cap;
+                pol.steal = a.steal;
+                if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
+                std::vector<double> mk, mean, p99;
+                nlohmann::json last;
+                double err = 0.0, ids_match = 0.0;
+                for (int64_t r = 0; r < a.repeat; ++r) {
+                    ts.clear();
+                    const rt::StreamResult res = rt::run_stream(arr, pol, ops);
+                    mk.push_back(res.makespan_us());
+                    mean.push_back(res.mean_latency_us());
+                    p99.push_back(res.latency_percentile_us(99));
+                    last = res.to_json();
+                    if (r == 0) {  // outputs and selections against the full dense batch
+                        const auto y = ts.outputs();
+                        const auto ids = ts.expert_ids();
+                        for (size_t i = 0; i < y.size(); ++i) err = std::max(err, static_cast<double>(std::fabs(y[i] - ref_y[i])));
+                        err /= std::max(ref_max, 1e-30f);
+                        size_t same = 0;
+                        for (size_t i = 0; i < ids.size(); ++i) same += ids[i] == ref_ids[i];
+                        ids_match = ids.empty() ? 0.0 : static_cast<double>(same) / static_cast<double>(ids.size());
+                    }
                 }
+                const bool pass = err <= 1e-3 && ids_match >= 0.999;
+                ok &= pass;
+                last["makespan_us"] = median(mk);
+                last["mean_latency_us"] = median(mean);
+                last["p99_latency_us"] = median(p99);
+                last["makespan_runs_us"] = mk;
+                last["output_rel_err"] = err;
+                last["ids_match"] = ids_match;
+                last["ok"] = pass;
+                last["route_cap"] = pol.route_cap;
+                last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.back.cheapest(N);
+                last["steal"] = pol.steal;
+                std::printf("%-10s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
+                            "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
+                            name.c_str(), N, spec.c_str(), median(mk), median(mean), median(p99),
+                            last["front_on_df"].dump().c_str(), N, err, ids_match, pass ? "ok" : "CHECK FAILED");
+                std::fflush(stdout);
+                sc["results"].push_back(last);
             }
-            const bool pass = err <= 1e-3 && ids_match >= 0.999;
-            ok &= pass;
-            last["makespan_us"] = median(mk);
-            last["mean_latency_us"] = median(mean);
-            last["p99_latency_us"] = median(p99);
-            last["makespan_runs_us"] = mk;
-            last["output_rel_err"] = err;
-            last["ids_match"] = ids_match;
-            last["ok"] = pass;
-            last["route_cap"] = pol.route_cap;
-            last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.back.cheapest(N);
-            last["steal"] = pol.steal;
-            std::printf("%-10s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
-                        "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
-                        name.c_str(), N, a.arrival.c_str(), median(mk), median(mean), median(p99),
-                        last["front_on_df"].dump().c_str(), N, err, ids_match, pass ? "ok" : "CHECK FAILED");
-            out["results"].push_back(last);
+            out["scenarios"].push_back(sc);
         }
         if (!a.out.empty()) std::ofstream(a.out) << out.dump(1) << "\n";
         return ok ? 0 : 2;
