@@ -19,6 +19,7 @@
 #ifndef HETEROLLM_LIBRARY_MOE_H_
 #define HETEROLLM_LIBRARY_MOE_H_
 
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -182,7 +183,10 @@ private:
         std::shared_ptr<ExpertSel> sel;
         std::shared_ptr<MoEOutput> out;
     };
-    std::shared_ptr<TokenBatch> rows_(const std::vector<size_t>& q, Location l) const;
+    /// Token rows q on l, in a token batch reused across calls of the same size there (no
+    /// per-call allocation); release_ hands it back.
+    std::shared_ptr<TokenBatch> rows_(const std::vector<size_t>& q, Location l);
+    void release_(std::shared_ptr<TokenBatch> x, Location l);
     size_t front_df_(const std::vector<size_t>& q);
     void back_(const std::vector<size_t>& handles);
     void dense_(const std::vector<size_t>& q);
@@ -196,6 +200,7 @@ private:
     std::mutex mu_;
     std::vector<std::pair<std::vector<size_t>, std::shared_ptr<ExpertSel>>> routed_;  ///< DF front results by handle
     std::vector<Done> done_;
+    std::map<std::pair<int, size_t>, std::vector<std::shared_ptr<TokenBatch>>> pool_;  ///< (location, tokens)
 };
 
 void register_pipeline();

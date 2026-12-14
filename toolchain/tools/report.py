@@ -163,6 +163,32 @@ def best_variants(results):
     return list(best.values())
 
 
+def stream_table(name="moe"):
+    """Token-stream runs on the board (tools/hl_stream: tokens of independent requests arriving
+    over time; GPU-only continuous batching against the static per-group mapping and the dynamic
+    policy, which overlaps the FPGA front stages with the GPU back stage)."""
+    path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as fh:
+        runs = json.load(fh)["runs"]
+    out = ["", f"{name} token stream (board): makespan / mean token latency",
+           "| tokens | arrival | GPU-only | static | dynamic | dynamic speedup | latency reduction | checked |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for run in runs:
+        for sc in run["scenarios"]:
+            r = {x["policy"]: x for x in sc["results"]}
+            if "dense_only" not in r or "dynamic" not in r:
+                continue
+            g, d, st = r["dense_only"], r["dynamic"], r.get("static")
+            fmt = lambda x: f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms"
+            ok = all(x.get("ok") for x in sc["results"])
+            out.append(f"| {run['tokens']} | {sc['arrival']} | {fmt(g)} | {fmt(st) if st else '-'} | {fmt(d)} | "
+                       f"{g['makespan_us'] / d['makespan_us']:.2f}x | {g['mean_latency_us'] / d['mean_latency_us']:.2f}x | "
+                       f"{'ok' if ok else 'FAILED'} |")
+    return out
+
+
 def claims(results):
     out = ["", "| claim | paper | here | holds |", "| --- | --- | --- | --- |"]
     gm = lambda xs: math.exp(sum(math.log(x) for x in xs) / len(xs))
@@ -232,6 +258,10 @@ def main():
             results.append((name, size, gpu.total_s / best.total_s, gpu.energy_j / best.energy_j if best.energy_j else float("nan"),
                             any(loc == "df" for loc in best.plan["stages"].values()), man.total_s / best.total_s if man else None))
     lines += claims(results)
+    if not args.only or "moe" in args.only.split(","):
+        st = stream_table("moe")
+        print("\n".join(st))
+        lines += st
     text = "\n".join(lines) + "\n"
     if args.out:
         with open(args.out, "w") as f:

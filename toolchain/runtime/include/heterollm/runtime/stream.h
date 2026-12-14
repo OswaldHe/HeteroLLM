@@ -89,7 +89,7 @@ struct StreamPolicy {
     enum class Kind { DENSE_ONLY, STATIC, DYNAMIC };
     Kind kind = Kind::DYNAMIC;
     size_t route_cap = 16;  ///< queries per DF front call (DYNAMIC)
-    size_t apply_cap = 0;   ///< queries per back call (DYNAMIC); 0: the back model's cheapest per-query size
+    size_t apply_cap = 0;   ///< queries per back call (DYNAMIC; whole routed groups, at least one); 0: route_cap
     size_t dense_cap = 0;   ///< queries per group of DENSE_ONLY / STATIC / stolen work; 0: every arrived query
     bool steal = true;      ///< DYNAMIC: the dense worker may run front stages
     double transfer_us = 0.0;  ///< model: cost of moving a DF front result to the dense unit
@@ -236,7 +236,7 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
     }
 
     // ---- DYNAMIC: a DF worker (front stages) and a dense worker (back stages, steals) ----
-    const size_t apply_cap = pol.apply_cap ? pol.apply_cap : (pol.back.empty() ? N : pol.back.cheapest(std::max<size_t>(N, 1)));
+    const size_t apply_cap = pol.apply_cap ? pol.apply_cap : std::max<size_t>(pol.route_cap, 1);
     std::mutex mu;
     std::condition_variable cv;
     size_t next = 0;           // first query whose front stages are not claimed
@@ -316,7 +316,8 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
                 continue;
             }
             const double now = clk.now();
-            if (pol.steal && ops.dense && next < N && arrival_us[next] <= now && df_busy_until >= 0) {
+            if (pol.steal && ops.dense && !pol.front_dense.empty() && next < N && arrival_us[next] <= now &&
+                df_busy_until >= 0) {
                 const size_t first = next, e = std::max(arrived_from(first, now, pol.dense_cap ? pol.dense_cap : pol.route_cap), first + 1);
                 const double n = static_cast<double>(e - first);
                 const double via_df = (df_busy_until - now) + pol.front_df(n) + pol.transfer_us;

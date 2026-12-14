@@ -5,7 +5,9 @@
  */
 #include "moe.h"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 #include <typeindex>
 
@@ -215,6 +217,28 @@ void run_stage(BaseStage& s, std::initializer_list<DataBase*> ins, std::initiali
     s.execute_erased(pick(s.input_specs(), ins), pick(s.output_specs(), outs));
 }
 
+/// HETEROLLM_STREAM_VERBOSE: per-call phase times of the token stream on stderr.
+struct StreamPhases {
+    explicit StreamPhases(const char* what) : what_(what), on_(std::getenv("HETEROLLM_STREAM_VERBOSE") != nullptr) {
+        t_ = t0_ = std::chrono::steady_clock::now();
+    }
+    void mark(const char* phase) {
+        if (!on_) return;
+        const auto t = std::chrono::steady_clock::now();
+        text_ += std::string(" ") + phase + " " + std::to_string(std::chrono::duration<double, std::micro>(t - t_).count());
+        t_ = t;
+    }
+    ~StreamPhases() {
+        if (on_)
+            std::fprintf(stderr, "stream %s:%s total %.1f us\n", what_, text_.c_str(),
+                         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0_).count());
+    }
+    const char* what_;
+    bool on_;
+    std::chrono::steady_clock::time_point t0_, t_;
+    std::string text_;
+};
+
 }  // namespace
 
 TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBank& bank, std::shared_ptr<BaseStage> router_df,
@@ -227,26 +251,49 @@ TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBan
     ffn_->set_device(Location::DENSE);
 }
 
-std::shared_ptr<TokenBatch> TokenStream::rows_(const std::vector<size_t>& q, Location l) const {
+std::shared_ptr<TokenBatch> TokenStream::rows_(const std::vector<size_t>& q, Location l) {
+    std::shared_ptr<TokenBatch> x;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        auto& free = pool_[{static_cast<int>(l), q.size()}];
+        if (!free.empty()) {
+            x = std::move(free.back());
+            free.pop_back();
+        }
+    }
+    if (!x) {
+        x = std::make_shared<TokenBatch>();
+        x->assign(std::vector<float>{}, {q.size(), 0}, l);  // the float hidden states: read by neither the router nor the FFNs
+        x->assign_field<int16_t>(1, std::vector<int16_t>(q.size() * H_), {q.size(), H_}, l);
+        x->assign_field<float>(2, std::vector<float>{x_scale_}, {1}, l);
+    }
+    // contiguous runs of rows straight from the host copy into the reused buffer
     std::vector<int16_t> xi(q.size() * H_);
     for (size_t i = 0; i < q.size(); ++i) std::copy_n(x_.begin() + static_cast<long>(q[i] * H_), H_, xi.begin() + static_cast<long>(i * H_));
-    auto x = std::make_shared<TokenBatch>();
-    x->assign(std::vector<float>{}, {q.size(), 0}, l);  // the float hidden states: not read by the router or the FFNs
-    x->assign_field<int16_t>(1, xi, {q.size(), H_}, l);
-    x->assign_field<float>(2, std::vector<float>{x_scale_}, {1}, l);
+    x->set_field_from_host(1, xi.data(), dtype_of<int16_t>(), {q.size(), H_}, l);
     return x;
 }
 
+void TokenStream::release_(std::shared_ptr<TokenBatch> x, Location l) {
+    std::lock_guard<std::mutex> g(mu_);
+    pool_[{static_cast<int>(l), x->tokens()}].push_back(std::move(x));
+}
+
 size_t TokenStream::front_df_(const std::vector<size_t>& q) {
+    StreamPhases ph("front_df");
     auto x = rows_(q, Location::DF);
     auto sel = std::make_shared<ExpertSel>();
+    ph.mark("rows");
     run_stage(*router_df_, {&table_, x.get()}, {sel.get()});
+    ph.mark("router");
+    release_(std::move(x), Location::DF);
     std::lock_guard<std::mutex> g(mu_);
     routed_.emplace_back(q, sel);
     return routed_.size() - 1;
 }
 
 void TokenStream::back_(const std::vector<size_t>& handles) {
+    StreamPhases ph("back");
     std::vector<size_t> q;
     std::vector<int32_t> ids;
     std::vector<float> w;
@@ -265,14 +312,22 @@ void TokenStream::back_(const std::vector<size_t>& handles) {
         r.second->read_field_to_host(1, w.data() + off);
         q.insert(q.end(), r.first.begin(), r.first.end());
     }
+    ph.mark("gather");
     auto x = rows_(q, Location::DENSE);
+    ph.mark("rows");
     auto sel = std::make_shared<ExpertSel>();
     sel->assign(ids, {q.size(), k}, Location::DENSE);
     sel->assign_field<float>(1, w, {q.size(), k}, Location::DENSE);
+    ph.mark("sel");
     auto out = std::make_shared<MoEOutput>();
     run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
-    std::lock_guard<std::mutex> g(mu_);
-    done_.push_back({q, sel, out});
+    ph.mark("ffn");
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        done_.push_back({q, sel, out});
+    }
+    release_(std::move(x), Location::DENSE);
+    ph.mark("free");
 }
 
 void TokenStream::dense_(const std::vector<size_t>& q) {
@@ -281,6 +336,7 @@ void TokenStream::dense_(const std::vector<size_t>& q) {
     run_stage(*router_dense_, {&table_, x.get()}, {sel.get()});
     auto out = std::make_shared<MoEOutput>();
     run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    release_(std::move(x), Location::DENSE);
     std::lock_guard<std::mutex> g(mu_);
     done_.push_back({q, sel, out});
 }

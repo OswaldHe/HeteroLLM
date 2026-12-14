@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
                 last["ids_match"] = ids_match;
                 last["ok"] = pass;
                 last["route_cap"] = pol.route_cap;
-                last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.back.cheapest(N);
+                last["apply_cap"] = pol.apply_cap ? pol.apply_cap : pol.route_cap;
                 last["steal"] = pol.steal;
                 std::printf("%-10s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
                             "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
