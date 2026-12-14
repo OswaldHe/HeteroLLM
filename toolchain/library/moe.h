@@ -95,7 +95,10 @@ protected:
 
 class RouterScoring : public ComputeRel<RouterTable, TokenBatch, RouterScore> {
 public:
-    RouterScoring() { HETEROLLM_NATIVE_DENSE(); }
+    RouterScoring() {
+        HETEROLLM_NATIVE_DENSE();
+        declare_input_fields<TokenBatch>((1u << 1) | (1u << 2));  // int16 hidden states and their scale
+    }
 
 protected:
     void run_ref_kernel(const RouterTable& r, const TokenBatch& x, RouterScore& s) override;

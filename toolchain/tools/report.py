@@ -65,7 +65,7 @@ WORKLOADS = {
             [256, 512, 1024], "decode", _files("hmt")),  # the memory bank grows by one memory per segment
     "engram": ("engram", "variant=deepseek,indexer=fused", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),
     # router + grouped top-k on the FPGA (kernels/moe/moe_router.h), expert FFNs on the GPU
-    "moe": ("moe", "resident=32,indexer=fused", "tokens", [1, 16, 128, 512], [1, 2, 4], "all", _files("moe")),
+    "moe": ("moe", "resident=32,indexer=fused", "tokens", [1, 16, 128, 512], [1, 2, 4], "decode", _files("moe")),
 }
 
 
