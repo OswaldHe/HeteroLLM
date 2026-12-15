@@ -145,10 +145,13 @@ public:
     explicit ExpertFFN(bool grouped = false) : grouped_(grouped) { HETEROLLM_NATIVE_DENSE(); }
     bool grouped() const { return grouped_; }
     /// ffn="split" (with grouped): per call, the experts whose tokens the U55C finishes sooner run
-    /// there (FpgaGroupedFFN, concurrently), the others in the GPU's grouped kernel; the FPGA's
-    /// rows are added to the GPU's. Cost models (us), HETEROLLM_MOE_SPLIT_*: GPU, the grouped
-    /// kernel's time for its pairs (GPU_TABLE, "pairs:us,..."); FPGA, PASS_US per pass of up to
-    /// GF_P tokens of one expert, plus FIXED_US a call.
+    /// there (FpgaGroupedFFN, concurrently, on only those tokens' rows), the others in the GPU's
+    /// grouped kernel; the FPGA's rows are added to the GPU's. Cost models (us),
+    /// HETEROLLM_MOE_SPLIT_*: GPU, a call's fixed time plus each chunk's (up to 16 tokens of one
+    /// expert) by its size class 1 / 2 / 4 / 8 / 16 (GPU_CHUNK_US, "c0,a1,a2,a4,a8,a16"); FPGA,
+    /// FIXED_US a call, PASS_US per pass of up to GF_P tokens of one expert, TOKEN_US per token
+    /// moved. Each side's model is scaled by its measured / predicted time, averaged over the
+    /// calls (a call more than 3x off is left out; ADAPT=0: off).
     void set_fpga(std::shared_ptr<FpgaGroupedFFN> f) { fpga_ = std::move(f); }
     /// Pairs the last split call gave the FPGA, and all its pairs.
     std::pair<size_t, size_t> last_split() const { return last_split_; }
@@ -169,6 +172,9 @@ private:
     std::pair<size_t, size_t> last_split_{0, 0};
     std::vector<int32_t> slot_host_;  ///< global expert id -> resident slot (-1), per bank version
     uint64_t slot_version_ = ~0ull;
+    std::vector<int16_t> fx_;  ///< the FPGA's token rows (split)
+    std::vector<float> fy_;    ///< and its output rows
+    double kf_ = 1.0, kg_ = 1.0;  ///< measured / predicted, FPGA and GPU sides (split)
 };
 
 using RouteTopK = Fused<RouterScoring, GroupedTopK>;

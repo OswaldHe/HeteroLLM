@@ -8,7 +8,10 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <string>
@@ -29,9 +32,20 @@ void check(hipError_t e, const char* what) {
     if (e != hipSuccess) throw Error(std::string("HIP ") + what + ": " + hipGetErrorString(e));
 }
 
+/// HETEROLLM_MOE_SPLIT_VERBOSE: per call, the grouped kernel's chunks by size class and its time,
+/// and the split's choice with its predicted and measured sides, on stderr (synchronizes the GPU).
+bool split_verbose() {
+    static const bool v = std::getenv("HETEROLLM_MOE_SPLIT_VERBOSE") != nullptr;
+    return v;
+}
+
+double now_us() {
+    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void* scratch(int slot, size_t bytes) {
-    static thread_local void* ptr[13] = {};
-    static thread_local size_t cap[13] = {};
+    static thread_local void* ptr[16] = {};
+    static thread_local size_t cap[16] = {};
     if (bytes > cap[slot]) {
         if (ptr[slot]) check(hipFree(ptr[slot]), "hipFree(scratch)");
         check(hipMalloc(&ptr[slot], bytes), "hipMalloc(scratch)");
@@ -553,6 +567,17 @@ void ExpertFFN::run_grouped_(const ExpertBank& b, const ExpertSel& sel, const To
             }
         }
     const size_t P = pair_tk.size(), C = chunks.size() / 3;
+    const double t0 = split_verbose() ? (check(hipDeviceSynchronize(), "sync"), now_us()) : 0.0;
+    struct Report {
+        double t0;
+        size_t n[5];
+        ~Report() {
+            if (!split_verbose()) return;
+            (void)hipDeviceSynchronize();
+            std::fprintf(stderr, "moe grouped: chunks %zu/%zu/%zu/%zu/%zu (1/2/4/8/16) %.1f us\n", n[0], n[1], n[2], n[3],
+                         n[4], now_us() - t0);
+        }
+    } report{t0, {by_class[0].size(), by_class[1].size(), by_class[2].size(), by_class[3].size(), by_class[4].size()}};
     if (P == 0) {  // no selected expert is resident: zero output
         check(hipMemset(y.data(here()), 0, N * H * sizeof(float)), "hipMemset");
         return;
@@ -660,9 +685,14 @@ void ExpertFFN::run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, cons
 }
 
 #ifdef HETEROLLM_WITH_TAPA
-__global__ void add_into(float* y, const float* a, size_t n) {
+__global__ void gather_rows(const int16_t* x, const int32_t* rows, size_t n, size_t H, int16_t* out) {
     const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < n) y[i] += a[i];
+    if (i < n * H) out[i] = x[static_cast<size_t>(rows[i / H]) * H + i % H];
+}
+
+__global__ void add_rows(float* y, const float* a, const int32_t* rows, size_t n, size_t H) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n * H) y[static_cast<size_t>(rows[i / H]) * H + i % H] += a[i];
 }
 
 namespace {
@@ -671,30 +701,37 @@ double split_env(const char* name, double def) {
     return e ? std::atof(e) : def;
 }
 
-// The grouped kernel's time (us) for a number of (token, expert) pairs, piecewise linear through
-// "pairs:us,..." (HETEROLLM_MOE_SPLIT_GPU_TABLE). Default: measured on the MI210 (7168 x 2048
-// experts); it depends on the pairs, not on how many experts they fall on.
-double gpu_split_us(double pairs) {
-    static const std::vector<std::pair<double, double>> table = [] {
-        std::vector<std::pair<double, double>> t{{0, 0}};
-        const char* e = std::getenv("HETEROLLM_MOE_SPLIT_GPU_TABLE");
-        const std::string spec = e ? e : "32:690,128:2500,512:4150,1024:8100,4096:30960";
-        size_t i = 0;
-        while (i < spec.size()) {
-            const size_t c = spec.find(',', i), end = c == std::string::npos ? spec.size() : c;
-            const std::string item = spec.substr(i, end - i);
-            const size_t colon = item.find(':');
-            if (colon != std::string::npos) t.push_back({std::atof(item.c_str()), std::atof(item.c_str() + colon + 1)});
-            i = end + 1;
+// The grouped kernel's time model (us): a call's fixed time, then per chunk by size class
+// (1, 2, 4, 8, 16 tokens), HETEROLLM_MOE_SPLIT_GPU_CHUNK_US = "c0,a1,a2,a4,a8,a16". Default:
+// fitted on the MI210 (7168 x 2048 experts, 32 resident, 16 ... 1024 tokens a call).
+const std::array<double, 6>& gpu_chunk_us() {
+    static const std::array<double, 6> c = [] {
+        std::array<double, 6> v{900, 40, 80, 90, 400, 320};
+        if (const char* e = std::getenv("HETEROLLM_MOE_SPLIT_GPU_CHUNK_US")) {
+            const char* q = e;
+            for (double& x : v) {
+                char* end = nullptr;
+                x = std::strtod(q, &end);
+                if (end == q) break;
+                q = *end == ',' ? end + 1 : end;
+            }
         }
-        std::sort(t.begin(), t.end());
-        return t;
+        return v;
     }();
-    size_t k = 1;
-    while (k + 1 < table.size() && pairs > table[k].first) ++k;
-    const auto [p0, u0] = table[k - 1];
-    const auto [p1, u1] = table[k];
-    return p1 == p0 ? u1 : u0 + (u1 - u0) * (pairs - p0) / (p1 - p0);  // extrapolates past the last point
+    return c;
+}
+
+// The GPU's time for one expert's n tokens (its chunks), without the call's fixed time.
+double gpu_expert_us(size_t n) {
+    const auto& c = gpu_chunk_us();
+    constexpr size_t kSize[5] = {1, 2, 4, 8, 16};
+    double us = c[5] * static_cast<double>(n / 16);
+    if (const size_t r = n % 16) {
+        int cl = 0;
+        while (kSize[cl] < r) ++cl;
+        us += c[1 + cl];
+    }
+    return us;
 }
 }  // namespace
 
@@ -718,58 +755,88 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
         const int rel = slot_host_.at(static_cast<size_t>(ids[tk]));
         if (rel >= 0) ++n_of[static_cast<size_t>(rel)], ++pairs;
     }
-    // Experts to the FPGA, fewest passes per pair first, while that shortens the slower side
-    // (both sides run at once). GPU: the grouped kernel's time for the pairs it keeps; FPGA:
-    // PASS_US per pass of up to GF_P tokens of one expert, plus FIXED_US a call.
-    static const double fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 390.0),
-                        f0 = split_env("HETEROLLM_MOE_SPLIT_FIXED_US", 150.0);
+    // Experts to the FPGA, most GPU time saved per FPGA pass first, while that shortens the slower
+    // side (both sides run at once), each side's model scaled by its measured / predicted time.
+    static const double fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 480.0),
+                        f0 = split_env("HETEROLLM_MOE_SPLIT_FIXED_US", 150.0),
+                        ft = split_env("HETEROLLM_MOE_SPLIT_TOKEN_US", 5.0);
+    static const bool adapt = split_env("HETEROLLM_MOE_SPLIT_ADAPT", 1.0) != 0.0;
     const size_t P = FpgaGroupedFFN::tokens_per_pass();
-    auto fpga_us = [&](size_t n) { return fp * static_cast<double>((n + P - 1) / P); };
+    auto passes_of = [&](size_t n) { return (n + P - 1) / P; };
     std::vector<size_t> order;
     for (size_t r = 0; r < R; ++r)
         if (n_of[r]) order.push_back(r);
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t c) {
-        return fpga_us(n_of[a]) / static_cast<double>(n_of[a]) < fpga_us(n_of[c]) / static_cast<double>(n_of[c]);
+        return gpu_expert_us(n_of[a]) / static_cast<double>(passes_of(n_of[a])) >
+               gpu_expert_us(n_of[c]) / static_cast<double>(passes_of(n_of[c]));
     });
+    double g_raw = gpu_chunk_us()[0];
+    for (size_t r : order) g_raw += gpu_expert_us(n_of[r]);
     skip_slot_.assign(R, 0);
-    size_t on_fpga = 0;
-    double F = 0.0;
+    size_t on_fpga = 0, x_fpga = 0, passes = 0;
+    double f_raw = 0.0;
+    // HETEROLLM_MOE_SPLIT_FORCE = k: the first k experts of the order go to the FPGA (calibration)
+    static const int force = static_cast<int>(split_env("HETEROLLM_MOE_SPLIT_FORCE", -1.0));
     for (size_t r : order) {
-        const double F2 = (F == 0.0 ? f0 : F) + fpga_us(n_of[r]);
-        const double G = gpu_split_us(static_cast<double>(pairs - on_fpga)),
-                     G2 = gpu_split_us(static_cast<double>(pairs - on_fpga - n_of[r]));
-        if (std::max(F2, G2) >= std::max(F, G)) continue;
-        F = F2;
+        const double f2 = f0 + fp * static_cast<double>(passes + passes_of(n_of[r])) +
+                          ft * static_cast<double>(on_fpga + n_of[r]);  // tokens: at most one a pair
+        const double g2 = x_fpga + 1 == order.size() ? 0.0 : g_raw - gpu_expert_us(n_of[r]);
+        const bool take = force >= 0 ? static_cast<int>(x_fpga) < force
+                                     : std::max(kf_ * f2, kg_ * g2) < std::max(kf_ * f_raw, kg_ * g_raw);
+        if (!take) continue;
+        f_raw = f2;
+        g_raw = g2;
         skip_slot_[r] = 1;
         on_fpga += n_of[r];
+        ++x_fpga;
+        passes += passes_of(n_of[r]);
     }
     last_split_ = {on_fpga, pairs};
     if (!on_fpga) {
         skip_slot_.clear();
         return run_grouped_(b, sel, x, y);
     }
+    // The FPGA's tokens: their rows only, gathered on the GPU (pairs refer to them in order).
+    std::vector<int32_t> ftok, fidx(N, -1);
     std::vector<FpgaGroupedFFN::Pair> fp_pairs;
     for (size_t t = 0; t < N; ++t)
         for (size_t k = 0; k < K; ++k) {
             const int rel = slot_host_.at(static_cast<size_t>(ids[t * K + k]));
-            if (rel >= 0 && skip_slot_[static_cast<size_t>(rel)])
-                fp_pairs.push_back({static_cast<int32_t>(t), rel, rw[t * K + k]});
+            if (rel < 0 || !skip_slot_[static_cast<size_t>(rel)]) continue;
+            if (fidx[t] < 0) {
+                fidx[t] = static_cast<int32_t>(ftok.size());
+                ftok.push_back(static_cast<int32_t>(t));
+            }
+            fp_pairs.push_back({fidx[t], rel, rw[t * K + k]});
         }
-    std::vector<int16_t> xq(N * H);
+    const size_t NF = ftok.size();
+    const double t_start = now_us();
+    auto* d_ftok = static_cast<int32_t*>(scratch(13, NF * sizeof(int32_t)));
+    auto* d_fx = static_cast<int16_t*>(scratch(14, NF * H * sizeof(int16_t)));
+    check(hipMemcpy(d_ftok, ftok.data(), NF * sizeof(int32_t), hipMemcpyHostToDevice), "rows H2D");
+    gather_rows<<<grid(NF * H), 256>>>(x.field_data<int16_t>(1, here()), d_ftok, NF, H, d_fx);
+    check(hipGetLastError(), "gather rows");
+    if (fx_.size() < NF * H) fx_.resize(NF * H);
+    if (fy_.size() < NF * H) fy_.resize(NF * H);
     float xs = 0.0f;
-    check(hipMemcpy(xq.data(), x.field_data<int16_t>(1, here()), N * H * sizeof(int16_t), hipMemcpyDeviceToHost), "x D2H");
+    check(hipMemcpy(fx_.data(), d_fx, NF * H * sizeof(int16_t), hipMemcpyDeviceToHost), "x D2H");
     check(hipMemcpy(&xs, x.field_data<float>(2, here()), sizeof(float), hipMemcpyDeviceToHost), "xs D2H");
-    std::vector<float> yf(N * H);
     std::exception_ptr err;
+    double t_fpga = 0.0, t_gpu = 0.0;
     std::thread fpga_thread([&] {
         try {
-            fpga_->run(b, xq.data(), xs, N, fp_pairs, yf.data());
+            const double t = now_us();
+            fpga_->run(b, fx_.data(), xs, NF, fp_pairs, fy_.data());
+            t_fpga = now_us() - t;
         } catch (...) {
             err = std::current_exception();
         }
     });
     try {
+        const double t = now_us();
         run_grouped_(b, sel, x, y);  // the other experts
+        check(hipDeviceSynchronize(), "sync");
+        t_gpu = now_us() - t;
     } catch (...) {
         fpga_thread.join();
         skip_slot_.clear();
@@ -778,10 +845,26 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
     fpga_thread.join();
     skip_slot_.clear();
     if (err) std::rethrow_exception(err);
-    auto* d_yf = static_cast<float*>(scratch(12, N * H * sizeof(float)));
-    check(hipMemcpy(d_yf, yf.data(), N * H * sizeof(float), hipMemcpyHostToDevice), "FPGA rows H2D");
-    add_into<<<grid(N * H), 256>>>(y.data(here()), d_yf, N * H);
+    auto* d_fy = static_cast<float*>(scratch(15, NF * H * sizeof(float)));
+    check(hipMemcpy(d_fy, fy_.data(), NF * H * sizeof(float), hipMemcpyHostToDevice), "FPGA rows H2D");
+    add_rows<<<grid(NF * H), 256>>>(y.data(here()), d_fy, d_ftok, NF, H);
     check(hipGetLastError(), "split expert ffn");
+    if (adapt) {  // the models' error, averaged (a side that ran; not a call 3x off, e.g. a weight upload)
+        auto upd = [](double& k, double meas, double pred) {
+            const double r = pred > 0.0 ? meas / pred : 0.0;
+            if (r > 0.0 && r < 3.0 * k && r > k / 3.0) k = std::min(3.0, std::max(1.0 / 3.0, 0.7 * k + 0.3 * r));
+        };
+        upd(kf_, t_fpga, f_raw);
+        if (g_raw > 0.0) upd(kg_, t_gpu, g_raw);
+    }
+    if (split_verbose()) {
+        check(hipDeviceSynchronize(), "sync");
+        std::fprintf(stderr,
+                     "moe split: N %zu pairs %zu experts %zu | fpga %zu experts %zu pairs %zu tokens %zu passes "
+                     "pred %.0f us meas %.0f us | gpu pred %.0f us meas %.0f us | total %.0f us | k %.2f %.2f\n",
+                     N, pairs, order.size(), x_fpga, on_fpga, NF, passes, f_raw, t_fpga, g_raw, t_gpu,
+                     now_us() - t_start, kf_, kg_);
+    }
 }
 #else
 void ExpertFFN::run_split_(const ExpertBank&, const ExpertSel&, const TokenBatch&, MoEOutput&) {

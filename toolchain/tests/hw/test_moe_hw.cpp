@@ -3,6 +3,7 @@
 #include <cmath>
 #include <map>
 #include <cstdlib>
+#include <string>
 
 #include "doctest.h"
 #include "heterollm/runtime/devices.h"
@@ -160,13 +161,13 @@ TEST_CASE("hw: the U55C grouped expert FFN (kernels/moe/moe_gffn.h) matches the 
     DeviceGuard guard;
     const char* bit = std::getenv("HETEROLLM_MOE_GFFN_BITSTREAM");
     tapa_df::install("u55c", bit ? bit : "");
-    // Two resident experts every token selects (route_to_resident): six tokens are two passes of
-    // expert 0 and two of expert 1, each token's second expert added to its first one's row.
-    // Then three tokens: a kernel that stops running after its first call fails the second.
+    // Two resident experts every token selects (route_to_resident): ten tokens are two or more
+    // passes of each expert (the last one partial), each token's second expert added to its first
+    // one's row. Then three tokens: a kernel that stops running after its first call fails the second.
     runtime::Params p;
     p.num = {{"resident", 2}, {"route_to_resident", 1}};
     moe::FpgaGroupedFFN ffn;
-    for (const auto& [tokens, seed] : {std::pair<int64_t, uint64_t>{6, 3}, {3, 4}}) {
+    for (const auto& [tokens, seed] : {std::pair<int64_t, uint64_t>{10, 3}, {3, 4}}) {
         CAPTURE(tokens);
         auto& e = runtime::Registry::get().at("moe");
         Pipeline ref = e.make(p);
@@ -202,9 +203,11 @@ TEST_CASE("hw: the expert-split MoE FFN (GPU grouped kernel + U55C) matches the 
     const char* bit = std::getenv("HETEROLLM_MOE_GFFN_BITSTREAM");
     hip::install(0);
     tapa_df::install("u55c", bit ? bit : "");
-    // Two resident experts every token selects; the cost model puts one of them on the FPGA
-    // (two passes there, 150 + 2 x 20 us, against 259 us for the GPU's 12 pairs and 129 us for 6).
-    setenv("HETEROLLM_MOE_SPLIT_PASS_US", "20", 0);
+    // Two resident experts every token selects (6 tokens each); the cost model puts one of them on
+    // the FPGA: 150 + 1000 us there (its passes x PASS_US + 6 x 5), against 900 + 2 x 400 us for
+    // both on the GPU and 900 + 400 for the other one; both on the FPGA would take 2150 us.
+    const size_t passes = (6 + moe::FpgaGroupedFFN::tokens_per_pass() - 1) / moe::FpgaGroupedFFN::tokens_per_pass();
+    setenv("HETEROLLM_MOE_SPLIT_PASS_US", std::to_string(970.0 / static_cast<double>(passes)).c_str(), 1);
     runtime::Params p;
     p.num = {{"resident", 2}, {"route_to_resident", 1}};
     runtime::Params ps = p;

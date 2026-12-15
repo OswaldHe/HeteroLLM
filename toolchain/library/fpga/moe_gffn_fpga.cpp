@@ -16,6 +16,9 @@ namespace moe_gffn_kernel {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -155,13 +158,17 @@ void FpgaGroupedFFN::run(const ExpertBank& b, const int16_t* xq, float xs, size_
             s.run->set_arg(kYRdArg, s.y_bo);
             s.run->set_arg(kYWrArg, s.y_bo);
         }
+        using clk = std::chrono::steady_clock;
+        const auto t0 = clk::now();
         fpga::XrtKernel::upload(s.work_bo, work.data(), work.size() * kLine);
         fpga::XrtKernel::upload(s.x_bo, xq, N * H * 2);
+        const auto t1 = clk::now();
         s.run->set_arg(0, n_pass);
         s.run->set_arg(1, xs);
         for (int k = 0; k < 6; ++k) s.run->set_arg(2 + k, dq[k]);
         s.run->start();
         s.run->wait();
+        const auto t2 = clk::now();
         // the rows of the tokens with pairs (the others were zeroed above)
         for (size_t t = 0; t < N;) {
             if (!seen[t]) {
@@ -172,6 +179,12 @@ void FpgaGroupedFFN::run(const ExpertBank& b, const int16_t* xq, float xs, size_
             while (e < N && seen[e]) ++e;
             fpga::XrtKernel::download(s.y_bo, y + t * H, (e - t) * H * 4, t * H * 4);
             t = e;
+        }
+        static const bool verbose = std::getenv("HETEROLLM_MOE_SPLIT_VERBOSE") != nullptr;
+        if (verbose) {
+            using us = std::chrono::duration<double, std::micro>;
+            std::fprintf(stderr, "moe fpga: %zu tokens %d passes: upload %.0f kernel %.0f download %.0f us\n", N, n_pass,
+                         us(t1 - t0).count(), us(t2 - t1).count(), us(clk::now() - t2).count());
         }
         return;
     }
