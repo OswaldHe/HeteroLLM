@@ -301,6 +301,21 @@ grouped FFN (`tools/report.py` prints this ablation):
   arrive, and the GPU starts each group sooner.
 - For a burst, one GPU batch of every token shares experts most and is
   6–11% faster.
+
+Tokens of one request tend to pick the same experts. `hl_stream --requests 32
+--locality 0.7` gives each request a topic that its tokens' hidden states
+share: two tokens of a request then pick 2.9 of their 8 experts in common,
+against 0.4 across requests. In `reuse` mode, the scheduler builds each GPU
+group from the oldest routed token and the tokens that share its experts. It
+then adds the experts most queued tokens share, and lets any token whose
+experts the group already loads ride along past the group size. At 512
+tokens arriving 100 µs apart, this cuts the expert weight reads from 414 to
+220. Latencies stay within 5% of routing order, though: the GPU is not
+saturated at that rate. At higher load, a group of 64 tokens already loads
+most of the 32 resident experts. Against GPU-only, HeteroLLM gives the same
+gains as without locality: makespan 3.25x / 2.09x and mean latency 3.47x /
+5.93x for a burst / 50 µs arrivals of 512 tokens (`tools/report.py`).
+
 ## Building FPGA Kernels
 
 Board-free flows run as batch jobs from the repo root:

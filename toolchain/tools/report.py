@@ -222,6 +222,33 @@ def stream_table(name="moe"):
     return out
 
 
+def reuse_table(name="moe_locality"):
+    """Token-stream runs with request locality (hl_stream --requests / --locality): the dynamic
+    policy with the grouped FFN in routing order and with expert-aware groups (reuse: the oldest
+    token with the tokens sharing its experts, then the experts most tokens share; tokens whose
+    experts the group loads anyway ride along), with the expert weight reads of their FFN calls."""
+    path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as fh:
+        runs = json.load(fh)["runs"]
+    cols = [("dense_only", "GPU-only"), ("dense_only+grouped", "GPU-only + grouped FFN"),
+            ("dynamic+grouped+cap64", "dynamic + grouped FFN"), ("dynamic+grouped+reuse+cap64", "+ expert-aware groups")]
+    out = ["", f"{name} token stream (board, {runs[0].get('requests', '?')} requests, locality {runs[0].get('locality', '?')}): "
+           "makespan / mean token latency (expert weight reads)",
+           "| tokens | arrival | " + " | ".join(c for _, c in cols) + " | checked |",
+           "| --- | --- | " + " | ".join("---" for _ in cols) + " | --- |"]
+    for run in runs:
+        for sc in run["scenarios"]:
+            r = {x["policy"]: x for x in sc["results"]}
+            fmt = lambda x: (f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms"
+                             + (f" ({x['expert_reads']})" if x.get("back_ffn") == "grouped" else "")) if x else "-"
+            ok = all(x.get("ok") for x in sc["results"])
+            out.append(f"| {run['tokens']} | {sc['arrival']} | " + " | ".join(fmt(r.get(k)) for k, _ in cols) +
+                       f" | {'ok' if ok else 'FAILED'} |")
+    return out
+
+
 def claims(results):
     out = ["", "| claim | paper | here | holds |", "| --- | --- | --- | --- |"]
     gm = lambda xs: math.exp(sum(math.log(x) for x in xs) / len(xs))
@@ -293,7 +320,7 @@ def main():
                             any(loc == "df" for loc in best.plan["stages"].values()), man.total_s / best.total_s if man else None))
     lines += claims(results)
     if not args.only or "moe" in args.only.split(","):
-        st = stream_table("moe")
+        st = stream_table("moe") + reuse_table("moe_locality")
         print("\n".join(st))
         lines += st
     text = "\n".join(lines) + "\n"
