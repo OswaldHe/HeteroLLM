@@ -21,6 +21,7 @@ BM25_PRE_XCLBIN=$ROOT/kernels/bm25/bm25_pre_top.xclbin
 ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram.xclbin
 MOE_XCLBIN=$ROOT/kernels/moe/moe_v1.xclbin
 MOE_ROUTER_XCLBIN=$ROOT/kernels/moe/moe_router.xclbin
+MOE_GFFN_XCLBIN=$ROOT/kernels/moe/moe_gffn.xclbin
 declare -A BITS=(
   [HETEROLLM_LSERVE_LONG_BITSTREAM]=$ROOT/kernels/lserve/indexer_lserve_long_v2.xclbin
   [HETEROLLM_LSERVE_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound_top.xclbin
@@ -35,6 +36,7 @@ declare -A BITS=(
   [HETEROLLM_LSERVE8_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound8.xclbin
   [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
   [HETEROLLM_MOE_ROUTER_BITSTREAM]=$MOE_ROUTER_XCLBIN
+  [HETEROLLM_MOE_GFFN_BITSTREAM]=$MOE_GFFN_XCLBIN
 )
 OUT=${OUT:-$ROOT/toolchain/python/heterollm/profiles/measured}  # OUT=<dir>: write the profiles elsewhere
 set -x
@@ -76,7 +78,7 @@ for V in "${!BITS[@]}"; do
 done
 # One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
 TCS=("hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C int8*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
-     "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*")
+     "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*" "hw: the U55C grouped expert FFN*" "hw: the expert-split*")
 [ -n "$TESTS" ] && IFS=';' read -ra TCS <<< "$TESTS"  # TESTS="pattern;pattern": only those groups
 for TC in "${TCS[@]}"; do
   echo "=== $TC"
@@ -134,5 +136,16 @@ IDX=fpga_router e2e moe moe resident=32 tokens=1,16,128,512 $MOE_ROUTER_XCLBIN
 # router + top-k + expert FFNs on the FPGA (8 resident experts, tokens routed to them)
 e2e moe_ffn        moe resident=8,route_to_resident=1 tokens=1,16,128 $MOE_XCLBIN \
                    "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df"
+# Many tokens a step: the expert FFNs split between the GPU's grouped kernel and the U55C's
+# (ffn=split, moe_gffn.xclbin), and the GPU's grouped kernel alone (ffn=grouped, an ablation);
+# report.py's split table ($OUT/moe_split / moe_grouped.mi210_u55c.json)
+if [ -z "$ONLY" ] || [[ " $ONLY " == *" moe_split "* ]]; then
+  for F in split grouped; do
+    echo "=== moe_$F ($(date))"
+    $PY tools/profile_pipeline.py --pipeline moe --param resident=32,ffn=$F --devices dense=hip,df=tapa,bitstream=$MOE_GFFN_XCLBIN \
+        --plans dense --sweep tokens=16,128,512 --energy 5 --memory-repeat 1 --check --out $OUT/moe_$F.mi210_u55c.json \
+        || echo "FAILED: moe_$F"
+  done
+fi
 date
 git -C "$ROOT" worktree remove --force "$WT"
