@@ -110,6 +110,30 @@ TEST_CASE("stream: reuse groups back calls by shared keys, oldest query first") 
     CHECK(r.backs.front().queries.front() == 0);
 }
 
+TEST_CASE("stream: reuse lets queries whose keys a group reads anyway join it past apply_cap") {
+    const size_t N = 24;
+    const std::vector<double> burst(N, 0.0);
+    rt::StreamPolicy p = model(rt::StreamPolicy::Kind::DYNAMIC);
+    p.route_cap = 24;
+    p.apply_cap = 4;
+    p.reuse = true;
+    std::mutex mu;
+    std::vector<std::vector<size_t>> calls;
+    rt::StreamOps ops;
+    ops.front_df = [](const std::vector<size_t>&) {};
+    ops.back = [&](const std::vector<size_t>& q) {
+        std::lock_guard<std::mutex> g(mu);
+        calls.push_back(q);
+    };
+    // query q reads key q % 2, and the odd ones key 2 too
+    ops.keys = [](size_t q) { return q % 2 ? std::vector<int>{1, 2} : std::vector<int>{0}; };
+    const rt::StreamResult r = rt::run_stream(burst, p, ops);
+    REQUIRE(r.backs.size() == 2);
+    CHECK(r.backs[0].queries.size() == 12);  // the even queries: 4 by the cap, 8 riding along
+    for (size_t q : r.backs[0].queries) CHECK(q % 2 == 0);
+    CHECK(r.backs[1].queries.size() == 12);
+}
+
 TEST_CASE("stream: MoE token groups give the outputs of one full batch") {
     runtime::register_library();
     runtime::Params p;

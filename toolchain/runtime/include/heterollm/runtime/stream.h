@@ -95,7 +95,8 @@ struct StreamPolicy {
     size_t dense_cap = 0;   ///< queries per group of DENSE_ONLY / STATIC / stolen work; 0: every arrived query
     bool steal = true;      ///< DYNAMIC: the dense worker may run front stages
     /// DYNAMIC: back groups by shared keys (StreamOps::keys, e.g. the experts a token selected)
-    /// instead of routing order; the oldest routed query is always in the group.
+    /// instead of routing order; the oldest routed query is always in the group, and routed
+    /// queries whose keys the group reads anyway join it past apply_cap.
     bool reuse = false;
     /// DYNAMIC + reuse: a back group smaller than apply_cap waits up to this long after its
     /// oldest query was routed while more queries are still to be routed (a fuller group shares more).
@@ -268,7 +269,8 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
     };
 
     // The next back group: the first apply_cap routed queries, or (reuse) the oldest query with
-    // the queries sharing its keys, then the keys most queries share; keyless queries ride along.
+    // the queries sharing its keys, then the keys most queries share; queries reading no other
+    // keys than those ride along.
     auto pick = [&]() {
         std::vector<size_t> q;
         if (!by_keys) {
@@ -298,8 +300,16 @@ inline StreamResult run_stream(const std::vector<double>& arrival_us, const Stre
             if (!best_n) break;
             for (size_t i : by[best]) take(i);
         }
+        // Past the cap: queries that read nothing the group does not read already (keyless ones, or
+        // e.g. tokens whose experts the group loads anyway) ride along at no extra memory traffic.
+        std::vector<int> used;
         for (size_t i = 0; i < pool.size(); ++i)
-            if (qkeys[pool[i]].empty() && !taken[i]) taken[i] = 1, q.push_back(pool[i]);  // nothing to read
+            if (taken[i]) used.insert(used.end(), qkeys[pool[i]].begin(), qkeys[pool[i]].end());
+        std::sort(used.begin(), used.end());
+        for (size_t i = 0; i < pool.size(); ++i)
+            if (!taken[i] && std::all_of(qkeys[pool[i]].begin(), qkeys[pool[i]].end(),
+                                         [&](int k) { return std::binary_search(used.begin(), used.end(), k); }))
+                taken[i] = 1, q.push_back(pool[i]);
         std::vector<size_t> rest;
         for (size_t i = 0; i < pool.size(); ++i)
             if (!taken[i]) rest.push_back(pool[i]);
