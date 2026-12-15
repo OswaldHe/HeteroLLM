@@ -155,4 +155,41 @@ TEST_CASE("hw: the U55C MoE router (router + grouped top-k) matches the function
         check_close(field_of<float>(f, "output"), field_of<float>(ref, "output"), 1e-3);
     }
 }
+TEST_CASE("hw: the U55C grouped expert FFN (kernels/moe/moe_gffn.h) matches the functional definition") {
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_MOE_GFFN_BITSTREAM");
+    tapa_df::install("u55c", bit ? bit : "");
+    // Two resident experts every token selects (route_to_resident): six tokens are two passes of
+    // expert 0 and two of expert 1, each token's second expert added to its first one's row.
+    // Then three tokens: a kernel that stops running after its first call fails the second.
+    runtime::Params p;
+    p.num = {{"resident", 2}, {"route_to_resident", 1}};
+    moe::FpgaGroupedFFN ffn;
+    for (const auto& [tokens, seed] : {std::pair<int64_t, uint64_t>{6, 3}, {3, 4}}) {
+        CAPTURE(tokens);
+        auto& e = runtime::Registry::get().at("moe");
+        Pipeline ref = e.make(p);
+        e.example_inputs(ref, {{"tokens", tokens}}, seed, p);
+        ref.read_memory();
+        ref.forward();
+        auto& bank = ref.get<moe::ExpertBank>();
+        auto& x = ref.get<moe::TokenBatch>();
+        const auto ids = field_of<int32_t>(ref, "ret_index");
+        const auto rw = field_of<float>(ref, "ret_index", 1);
+        const auto res = bank.field_to_vector<int32_t>(3);
+        std::map<int32_t, int32_t> slot;
+        for (size_t r = 0; r < res.size(); ++r) slot[res[r]] = static_cast<int32_t>(r);
+        const size_t N = static_cast<size_t>(tokens), K = ids.size() / N;
+        std::vector<moe::FpgaGroupedFFN::Pair> pairs;
+        for (size_t t = 0; t < N; ++t)
+            for (size_t k = 0; k < K; ++k)
+                if (slot.count(ids[t * K + k])) pairs.push_back({static_cast<int32_t>(t), slot[ids[t * K + k]], rw[t * K + k]});
+        CHECK(pairs.size() == 2 * N);
+        const auto xq = x.field_to_vector<int16_t>(1);
+        std::vector<float> y(N * bank.hidden(), std::nanf(""));
+        ffn.run(bank, xq.data(), x.field_to_vector<float>(2).at(0), N, pairs, y.data());
+        check_close(y, field_of<float>(ref, "output"), 1e-3);
+    }
+}
 #endif

@@ -29,6 +29,7 @@ case "$KERNEL" in
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
   moe)    XO=moe/moe.xo;                CFG=moe/moe_link.cfg;                OUT=moe/moe.xclbin ;;
   moe-router) XO=moe/moe_router.xo;     CFG=moe/moe_router_link.cfg;         OUT=moe/moe_router.xclbin ;;
+  moe-gffn)   XO=moe/moe_gffn.xo;       CFG=moe/moe_gffn_link.cfg;           OUT=moe/moe_gffn.xclbin ;;
   # manual-deployment kernels (.xo: make hls-xo-<name>), as originally linked
   dsa-manual)    XO=dsa_indexer/dsa.xo;         CFG=dsa_indexer/indexer_link.cfg;            OUT=dsa_indexer/indexer_kernel.xclbin ;;
   seer-topk-manual) XO=seerattention/seer-topk.xo; CFG=seerattention/seer_token_budget_link.cfg; OUT=seerattention/indexer_seer_token_budget.xclbin ;;

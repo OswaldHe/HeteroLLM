@@ -167,6 +167,30 @@ std::shared_ptr<RouteAndApply> make_fpga_moe(std::shared_ptr<RouterScoring> scor
 /// Router + grouped top-k on the U55C (kernels/moe/moe_router.h); the expert FFNs stay on the GPU.
 std::shared_ptr<RouteTopK> make_fpga_moe_router(std::shared_ptr<RouterScoring> score,
                                                 std::shared_ptr<GroupedTopK> topk);
+
+/// Expert FFNs of chosen (token, expert) pairs on the U55C (kernels/moe/moe_gffn.h), each expert's
+/// weights read once per GF_P of its tokens: the FPGA share of an expert-split FFN. The bank's
+/// resident experts move to FPGA HBM once per bank version.
+class FpgaGroupedFFN {
+public:
+    struct Pair {
+        int32_t token;  ///< row of x / y
+        int32_t slot;   ///< resident slot of the expert
+        float weight;   ///< route weight
+    };
+    FpgaGroupedFFN();
+    ~FpgaGroupedFFN();
+    /// y [N, H] row t: the sum of token t's pairs' weighted expert outputs (zeros without pairs);
+    /// xq [N, H] int16 hidden states with scale xs. Runs the bitstream of the DF unit (tapa_df),
+    /// C simulation without one.
+    void run(const ExpertBank& b, const int16_t* xq, float xs, size_t N, const std::vector<Pair>& pairs, float* y);
+    /// Tokens of one expert a weight pass serves.
+    static size_t tokens_per_pass();
+
+private:
+    struct State;
+    std::unique_ptr<State> st_;
+};
 #endif
 
 /// Token-stream execution of the layer (runtime/stream.h). The queries are the rows of a
