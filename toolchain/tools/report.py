@@ -14,6 +14,7 @@ projection).
       python tools/report.py [--allow-modeled] [--only dsa,moe] [--out results.md]
 """
 import argparse
+import dataclasses
 import math
 import json
 import os
@@ -23,7 +24,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "python"))
 from heterollm.explorer import Explorer, Graph, ProfileDB  # noqa: E402
 from heterollm.explorer.counts import CountModel  # noqa: E402
-from heterollm.explorer.hardware import load_system  # noqa: E402
+from heterollm.explorer.hardware import Interconnect, Link, load_system  # noqa: E402
 from heterollm.explorer.model import CostModel  # noqa: E402
 
 MEASURED = os.path.join(HERE, "python", "heterollm", "profiles", "measured")
@@ -81,7 +82,7 @@ def manual_estimate(graph, system, counts, files, scope, env):
     profiles = load_profiles(files)
     if not any(loc == "df" for (_, loc) in profiles.data):
         return None
-    ex = Explorer(graph, system, counts, profiles, scope=scope)
+    ex = Explorer(graph, staged(system, profiles), counts, profiles, scope=scope)
     cm = ex.cost_model(env)
     best = None
     for plan in graph.enumerate_plans():
@@ -105,6 +106,7 @@ BROKEN_ON_BOARD = {
 
 def load_profiles(files):
     db = ProfileDB()
+    db.board_df = False  # FPGA points measured on the board (their DMA to host memory included)
     for f in files:
         path = os.path.join(MEASURED, f)
         if not os.path.exists(path):
@@ -126,6 +128,7 @@ def load_profiles(files):
                 if loc == "df" and any(all(env.get(k) == v for k, v in e.items()) for e in failed):
                     continue
                 db.add(stage, loc, env, sec)
+                db.board_df |= board and loc == "df"
         db.power.extend(part.power)
     for sysname in ("mi210_u55c", "mi210"):  # settled idle power (tools/measure_idle.py), board run first
         path = os.path.join(MEASURED, f"idle.{sysname}.json")
@@ -134,6 +137,33 @@ def load_profiles(files):
                 idle = json.load(fh)["idle_w"]
             db.set_idle({**idle, **getattr(db, "idle_w", {})})
     return db
+
+
+def p2p_direct():
+    """Whether the board moved GPU<->FPGA data peer to peer (tests/hw/test_p2p_hw.cpp's profile)."""
+    path = os.path.join(MEASURED, "p2p.mi210_u55c.json")
+    if not os.path.exists(path):
+        return True
+    with open(path) as fh:
+        return all(r.get("direct", True) for r in json.load(fh))
+
+
+# GPU<->host copy in a plan whose FPGA stages were measured on the board without P2P: 25 GB/s
+# and 5 us per transfer, fitted to the board's end-to-end forward times of the GPU-FPGA plans
+# (stage sums plus transfers: Engram's 2.6 / 21 MB projections, the small queries and ids).
+STAGED_LINK = Link.constant(25e9, 5e-6)
+
+
+def staged(system, profiles):
+    """With P2P disabled in the board's shell, an FPGA stage measured on the board moves its own
+    inputs and outputs between FPGA HBM and host memory by DMA, inside its measured time, so the
+    GPU<->FPGA transfer left in the plan is a copy between host memory and the GPU (Engram's
+    1024-token projections, 20 MB: about 0.85 ms on the board, against 4.3 ms on the P2P link)."""
+    if p2p_direct() or not profiles.board_df:
+        return system
+    ic = system.interconnect
+    links = {**ic.links, ("dense", "df"): STAGED_LINK, ("df", "dense"): STAGED_LINK}
+    return dataclasses.replace(system, interconnect=Interconnect(ic.name + "+host_staged", links, ic.source))
 
 
 def mapping(plan, graph):
@@ -241,6 +271,7 @@ def main():
         graph = Graph(counts.template.graph)
         profiles = load_profiles(files)
         system = profiles.calibrate_power(load_system(args.system))
+        system = staged(system, profiles)
         ex = Explorer(graph, system, counts, profiles, scope=scope)
         for size in sizes:
             env = {key: size}

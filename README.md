@@ -189,7 +189,7 @@ under `kernels/`.
 | `bm25_rag`, `bm25_rerank` | `bm25_pre_top`: precomputed TF-IDF, 16 document channels | `bm25/bm25_pre_top.xclbin` | 266 MHz | `BM25` |
 | `bm25_rag`, `variant="manual"` | `indexer_top` | `bm25/indexer_bm25.xclbin` | 267 MHz | `BM25_MANUAL` |
 | `hmt` | `hmt_recall_top`: cross-attention + soft recall | `hmt/hmt.xclbin` | 155 MHz | `HMT` |
-| `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | | `ENGRAM` |
+| `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | 226 MHz | `ENGRAM` |
 | `moe`, `indexer="fpga_router"` | `moe_router_top`: int16 router scores over 16 key channels + grouped top-8 (expert FFNs on the GPU) | `moe/moe_router.xclbin` | 231 MHz | `MOE_ROUTER` |
 | `moe` | `moe_fpga_top`: router + top-k + expert FFNs (fused 3 stages) | `moe/moe_v1.xclbin` | 300 MHz | `MOE` |
 
@@ -203,29 +203,30 @@ LServe-long kernel returns wrong ids.
 Results on one MI210 + U55C node (`tools/report.py`), for one decode step at
 batch 1. HeteroLLM is the mapping the explorer deploys; GPU-only runs every
 stage on the MI210. Stage latencies are measured on their devices, and
-energy includes both boards' measured power. Two rows come from elsewhere:
-- **SeerAttention-R** rows are the HeteroLLM paper's results (Figs. 8 and 9).
-- **Engram**'s FPGA stage time is its RTL co-simulation estimate
-  (`tools/cosim_profile.sbatch`).
+energy includes both boards' measured power. With P2P disabled on the card,
+each FPGA stage moves its own data between FPGA HBM and host memory by DMA
+(inside its measured time). The GPU copies around it cost 25 GB/s plus 5 µs
+each, fitted to the board's end-to-end forward times. The
+**SeerAttention-R** rows are the HeteroLLM paper's results (Figs. 8 and 9).
 
 | Workload | Input size | GPU-only | HeteroLLM | Speedup | Energy reduction |
 | --- | --- | --- | --- | --- | --- |
-| DSA (int8 indexer on the FPGA) | 8K tokens | 264 µs | 195 µs | 1.35x | 2.07x |
-| | 32K | 458 µs | 314 µs | 1.46x | 2.44x |
-| | 128K | 1335 µs | 819 µs | 1.63x | 2.95x |
-| | 512K | 4838 µs | 2862 µs | 1.69x | 3.18x |
-| LServe (int8 page bound on the FPGA) | 16K tokens | 672 µs | 645 µs | 1.04x | 1.02x |
-| | 64K | 683 µs | 643 µs | 1.06x | 1.04x |
-| | 256K | 706 µs | 654 µs | 1.08x | 1.05x |
-| | 1M | 763 µs | 671 µs | 1.14x | 1.10x |
-| BM25-RAG | 100K documents | 432 µs | 215 µs | 2.01x | 3.44x |
-| | 1M | 4081 µs | 1195 µs | 3.41x | 7.20x |
-| | 4M | 16507 µs | 4463 µs | 3.70x | 8.16x |
-| 2-stage RAG (BM25 + reranker) | 100K documents | 1039 µs | 812 µs | 1.28x | 1.40x |
-| | 1M | 4724 µs | 1846 µs | 2.56x | 3.45x |
-| HMT | 1K memories | 684 µs | 318 µs | 2.15x | 2.51x |
-| | 8K | 4870 µs | 1154 µs | 4.22x | 4.91x |
-| | 64K | 37993 µs | 7851 µs | 4.84x | 5.62x |
+| DSA (int8 indexer on the FPGA) | 8K tokens | 264 µs | 180 µs | 1.46x | 2.16x |
+| | 32K | 458 µs | 299 µs | 1.53x | 2.52x |
+| | 128K | 1335 µs | 804 µs | 1.66x | 2.99x |
+| | 512K | 4838 µs | 2847 µs | 1.70x | 3.19x |
+| LServe (int8 page bound on the FPGA) | 16K tokens | 672 µs | 657 µs | 1.02x | 1.01x |
+| | 64K | 683 µs | 656 µs | 1.04x | 1.02x |
+| | 256K | 706 µs | 666 µs | 1.06x | 1.04x |
+| | 1M | 763 µs | 683 µs | 1.12x | 1.08x |
+| BM25-RAG | 100K documents | 432 µs | 226 µs | 1.91x | 3.32x |
+| | 1M | 4081 µs | 1207 µs | 3.38x | 7.14x |
+| | 4M | 16507 µs | 4475 µs | 3.69x | 8.14x |
+| 2-stage RAG (BM25 + reranker) | 100K documents | 1039 µs | 823 µs | 1.26x | 1.39x |
+| | 1M | 4724 µs | 1858 µs | 2.54x | 3.44x |
+| HMT | 1K memories | 684 µs | 300 µs | 2.28x | 2.63x |
+| | 8K | 4870 µs | 1136 µs | 4.29x | 4.97x |
+| | 64K | 37993 µs | 7833 µs | 4.85x | 5.63x |
 | SeerAttention-R top-k | 16K tokens | | | 1.05x | 1.10x |
 | | 64K | | | 1.07x | 1.10x |
 | | 256K | | | 1.05x | 1.12x |
@@ -234,11 +235,11 @@ energy includes both boards' measured power. Two rows come from elsewhere:
 | | 64K | | | 1.09x | 1.11x |
 | | 256K | | | 1.12x | 1.13x |
 | | 1M | | | 1.22x | 1.28x |
-| Engram (DeepSeek) | 16 tokens | 314 µs | 314 µs (GPU-only) | 1.00x | 1.00x |
-| | 128 | 1992 µs | 1466 µs | 1.36x | 3.22x |
-| | 1024 | 15453 µs | 10016 µs | 1.54x | 3.73x |
-| MoE (router + top-k on the FPGA) | 1 token | 482 µs | 259 µs | 1.86x | 2.27x |
-| | 16 | 2117 µs | 1919 µs | 1.10x | 1.20x |
+| Engram (DeepSeek) | 16 tokens | 314 µs | 233 µs | 1.35x | 3.04x |
+| | 128 | 1992 µs | 1145 µs | 1.74x | 4.54x |
+| | 1024 | 15453 µs | 7784 µs | 1.99x | 5.36x |
+| MoE (router + top-k on the FPGA) | 1 token | 482 µs | 254 µs | 1.90x | 2.28x |
+| | 16 | 2117 µs | 1878 µs | 1.13x | 1.21x |
 | | 128 | 15622 µs | 15622 µs (GPU-only) | 1.00x | 1.00x |
 | | 512 | 60312 µs | 60312 µs (GPU-only) | 1.00x | 1.00x |
 
@@ -250,7 +251,12 @@ energy includes both boards' measured power. Two rows come from elsewhere:
   therefore gains at most 1.03x for top-k; for threshold the cap is 1.19x /
   1.07x / 1.01x at 16K / 64K / 256K tokens. Without P2P, each FPGA call also
   moves the query and the ids by DMA (about 14 µs each). On the board, top-k
-  measures 1.00–1.02x and threshold 1.07x / 1.02x / 1.00x.
+  measures 1.00–1.01x and threshold 1.03x / 1.01x / 1.00x.
+- **Engram:** the FPGA hashes the n-grams, gathers the table rows and
+  projects them into keys and values (int16) with the projection weights
+  resident on chip. Each of its 8 engines sums its products in DSP cascades.
+  The 1024-token projections (20 MB) return in windows, each overlapping the
+  run of the next.
 - **MoE:** the router table (256 experts x 7168) is prepared once and stays
   in FPGA HBM. Per step, the FPGA scores the tokens' int16 hidden states and
   returns the 8 selected experts and their weights. The GPU runs the expert

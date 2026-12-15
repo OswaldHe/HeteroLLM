@@ -401,6 +401,10 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   speedup / energy reduction over GPU-only, and over the manual GPU-FPGA
   deployment where its kernels are profiled (`*_manual`, `lserve_maxdot`,
   `bm25_manual`), i.e. the paper's Table III and Figs. 8-9. Rows marked `measured` use only profiled kernels.
+  With P2P disabled on the card (`p2p.mi210_u55c.json`: not direct), FPGA stages profiled on the
+  board already include their DMA between FPGA HBM and host memory, so the report prices the
+  plan's GPU<->FPGA transfers as host copies (25 GB/s plus 5 us each, fitted to the board's
+  end-to-end forward times) instead of with the P2P curve.
   `--allow-modeled` adds projected rows for kernels that are not profiled yet;
   their DF latencies stay uncalibrated until FPGA kernels are measured. A fused
   stage without its own profile is costed as the sum of its profiled parts,
