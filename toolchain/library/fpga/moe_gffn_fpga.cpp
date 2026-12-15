@@ -112,8 +112,14 @@ void FpgaGroupedFFN::run(const ExpertBank& b, const int16_t* xq, float xs, size_
             w[kg::GF_W_NT] = static_cast<int>(nt);
             for (size_t t = 0; t < nt; ++t) {
                 const int32_t tok = toks[i0 + t].first;
+#ifdef GF_PACKED_TOKENS  // token t and its first-pass flag: half t % 2 of word GF_W_TOK + t / 2
+                const uint32_t half = static_cast<uint32_t>(tok) | (seen[tok] ? 0u : 0x8000u);
+                w[kg::GF_W_TOK + t / 2] = static_cast<int>(static_cast<uint32_t>(w[kg::GF_W_TOK + t / 2]) |
+                                                           (half << (16 * (t & 1))));
+#else
                 w[kg::GF_W_TOK + t] = tok;
                 w[kg::GF_W_FIRST + t] = seen[tok] ? 0 : 1;
+#endif
                 seen[tok] = 1;
                 float rw = toks[i0 + t].second;
                 int bits;
