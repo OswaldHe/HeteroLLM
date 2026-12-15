@@ -282,25 +282,25 @@ batch, with identical expert selections.
 
 | Tokens | Arrival | GPU-only | HeteroLLM | Makespan speedup | Mean latency reduction |
 | --- | --- | --- | --- | --- | --- |
-| 128 | burst | 14.8 / 14.8 ms | 8.6 / 7.6 ms | 1.71x | 1.94x |
-| | Poisson, 50 µs gap | 16.3 / 8.7 ms | 9.4 / 3.0 ms | 1.74x | 2.87x |
-| | Poisson, 100 µs | 17.5 / 5.0 ms | 12.9 / 1.16 ms | 1.35x | 4.33x |
-| | Poisson, 150 µs | 20.0 / 2.5 ms | 18.4 / 0.69 ms | 1.09x | 3.57x |
-| | Poisson, 300 µs | 36.7 / 1.07 ms | 36.0 / 0.47 ms | 1.02x | 2.26x |
-| 512 | burst | 58.9 / 58.9 ms | 18.2 / 17.1 ms | 3.23x | 3.45x |
-| | Poisson, 50 µs | 60.5 / 31.6 ms | 28.7 / 4.7 ms | 2.11x | 6.73x |
-| | Poisson, 100 µs | 62.6 / 12.2 ms | 51.1 / 1.18 ms | 1.23x | 10.37x |
-| | Poisson, 150 µs | 77.7 / 2.8 ms | 75.9 / 0.70 ms | 1.02x | 3.98x |
-| | Poisson, 300 µs | 151.8 / 1.07 ms | 151.5 / 0.46 ms | 1.00x | 2.35x |
+| 128 | burst | 14.6 / 14.6 ms | 8.6 / 7.6 ms | 1.69x | 1.91x |
+| | Poisson, 50 µs gap | 16.2 / 8.7 ms | 9.5 / 3.1 ms | 1.71x | 2.79x |
+| | Poisson, 100 µs | 17.2 / 4.9 ms | 12.9 / 1.16 ms | 1.33x | 4.21x |
+| | Poisson, 150 µs | 19.8 / 2.4 ms | 18.5 / 0.73 ms | 1.07x | 3.24x |
+| | Poisson, 300 µs | 36.6 / 1.07 ms | 36.0 / 0.49 ms | 1.02x | 2.19x |
+| 512 | burst | 56.5 / 56.5 ms | 18.9 / 17.8 ms | 2.98x | 3.17x |
+| | Poisson, 50 µs | 59.5 / 29.0 ms | 29.5 / 5.0 ms | 2.02x | 5.79x |
+| | Poisson, 100 µs | 62.0 / 11.8 ms | 51.2 / 1.18 ms | 1.21x | 10.00x |
+| | Poisson, 150 µs | 77.5 / 2.7 ms | 75.9 / 0.72 ms | 1.02x | 3.73x |
+| | Poisson, 300 µs | 151.9 / 1.06 ms | 151.5 / 0.47 ms | 1.00x | 2.27x |
 
 Most of the makespan gain comes from the grouped FFN; at light load the
 makespan is set by the arrivals. Suppose the GPU-only baseline also runs the
 grouped FFN (`tools/report.py` prints this ablation):
-- With Poisson arrivals, HeteroLLM still cuts the mean latency 1.3–2.3x and
-  the makespan by up to 1.23x. Its tokens are routed off the GPU as they
+- With Poisson arrivals, HeteroLLM still cuts the mean latency 1.3–2.2x and
+  the makespan by up to 1.17x. Its tokens are routed off the GPU as they
   arrive, and the GPU starts each group sooner.
 - For a burst, one GPU batch of every token shares experts most and is
-  6–11% faster.
+  10–11% faster.
 
 Tokens of one request tend to pick the same experts. `hl_stream --requests 32
 --locality 0.7` gives each request a topic that its tokens' hidden states
@@ -308,13 +308,14 @@ share: two tokens of a request then pick 2.9 of their 8 experts in common,
 against 0.4 across requests. In `reuse` mode, the scheduler builds each GPU
 group from the oldest routed token and the tokens that share its experts. It
 then adds the experts most queued tokens share, and lets any token whose
-experts the group already loads ride along past the group size. At 512
-tokens arriving 100 µs apart, this cuts the expert weight reads from 414 to
-220. Latencies stay within 5% of routing order, though: the GPU is not
-saturated at that rate. At higher load, a group of 64 tokens already loads
-most of the 32 resident experts. Against GPU-only, HeteroLLM gives the same
-gains as without locality: makespan 3.25x / 2.09x and mean latency 3.47x /
-5.93x for a burst / 50 µs arrivals of 512 tokens (`tools/report.py`).
+experts the group already loads ride along past the group size. This cuts
+the expert weight reads by up to 9% (190 to 173 for 512 tokens arriving
+50 µs apart) but does not lower the latency. With 32 resident experts and
+about one resident expert per token, a group of 64 tokens already loads most
+of them, and at lighter load the GPU is not saturated. Against GPU-only,
+HeteroLLM gives the same gains as without locality: makespan 3.10x / 2.08x
+and mean latency 3.31x / 6.56x for a burst / 50 µs arrivals of 512 tokens
+(`tools/report.py`).
 
 ## Building FPGA Kernels
 
