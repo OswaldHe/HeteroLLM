@@ -126,7 +126,9 @@ e2e bm25_rag       bm25_rag top_k=16 num_docs=100000,1000000,4000000 $BM25_PRE_X
 e2e bm25_manual    bm25_rag top_k=16,variant=manual num_docs=100000,1000000,4000000 $BM25_MANUAL_XCLBIN
 e2e bm25_rerank    bm25_rerank top_k=32,rerank_keep=4 num_docs=100000,1000000 $BM25_PRE_XCLBIN
 e2e hmt            hmt d_model=4096,d_key=128,segment_len=512 num_memories=1024,8192,65536 $K/hmt/hmt.xclbin
-e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN
+# Engram: 2 s of warm-up (after the host check of 1024 tokens, the next ~0.4 s of FPGA calls take
+# twice as long: the default 0.25 s fits 10 of them, and they reach the timed median)
+e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN "" --warmup-seconds 2
 # MoE: router + top-k on the FPGA, expert FFNs on the GPU (report.py's 32 resident experts)
 IDX=fpga_router e2e moe moe resident=32 tokens=1,16,128,512 $MOE_ROUTER_XCLBIN
 # router + top-k + expert FFNs on the FPGA (8 resident experts, tokens routed to them)
