@@ -703,10 +703,10 @@ double split_env(const char* name, double def) {
 
 // The grouped kernel's time model (us): a call's fixed time, then per chunk by size class
 // (1, 2, 4, 8, 16 tokens), HETEROLLM_MOE_SPLIT_GPU_CHUNK_US = "c0,a1,a2,a4,a8,a16". Default:
-// fitted on the MI210 (7168 x 2048 experts, 32 resident, 16 ... 1024 tokens a call).
+// fitted on the MI210 (7168 x 2048 experts, 32 resident, 60 calls of 1 ... 1024 tokens; within 14%).
 const std::array<double, 6>& gpu_chunk_us() {
     static const std::array<double, 6> c = [] {
-        std::array<double, 6> v{900, 40, 80, 90, 400, 320};
+        std::array<double, 6> v{150, 72, 100, 160, 390, 345};
         if (const char* e = std::getenv("HETEROLLM_MOE_SPLIT_GPU_CHUNK_US")) {
             const char* q = e;
             for (double& x : v) {
@@ -759,7 +759,9 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
     // side (both sides run at once), each side's model scaled by its measured / predicted time.
     static const double fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 480.0),
                         f0 = split_env("HETEROLLM_MOE_SPLIT_FIXED_US", 150.0),
-                        ft = split_env("HETEROLLM_MOE_SPLIT_TOKEN_US", 5.0);
+                        ft = split_env("HETEROLLM_MOE_SPLIT_TOKEN_US", 5.0),
+                        h0 = split_env("HETEROLLM_MOE_SPLIT_HOST_US", 100.0),
+                        ht = split_env("HETEROLLM_MOE_SPLIT_HOST_TOKEN_US", 3.5);
     static const bool adapt = split_env("HETEROLLM_MOE_SPLIT_ADAPT", 1.0) != 0.0;
     const size_t P = FpgaGroupedFFN::tokens_per_pass();
     auto passes_of = [&](size_t n) { return (n + P - 1) / P; };
@@ -773,8 +775,17 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
     double g_raw = gpu_chunk_us()[0];
     for (size_t r : order) g_raw += gpu_expert_us(n_of[r]);
     skip_slot_.assign(R, 0);
+    // Taken while the slower side shortens; then the best of those steps, counting the host's own
+    // time around both sides (gathering the FPGA's rows, adding them back: HOST_US + HOST_TOKEN_US a
+    // token), against the GPU alone.
+    struct Step {
+        size_t r, on_fpga, passes;
+        double f, g, total;
+    };
+    std::vector<Step> taken;
     size_t on_fpga = 0, x_fpga = 0, passes = 0;
     double f_raw = 0.0;
+    const double g_all = g_raw;
     // HETEROLLM_MOE_SPLIT_FORCE = k: the first k experts of the order go to the FPGA (calibration)
     static const int force = static_cast<int>(split_env("HETEROLLM_MOE_SPLIT_FORCE", -1.0));
     for (size_t r : order) {
@@ -786,11 +797,25 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
         if (!take) continue;
         f_raw = f2;
         g_raw = g2;
-        skip_slot_[r] = 1;
         on_fpga += n_of[r];
         ++x_fpga;
         passes += passes_of(n_of[r]);
+        taken.push_back({r, on_fpga, passes, f_raw, g_raw,
+                         std::max(kf_ * f_raw, kg_ * g_raw) + h0 + ht * static_cast<double>(on_fpga)});
     }
+    size_t keep = taken.size();  // forced: all of them
+    if (force < 0) {
+        double best = kg_ * g_all;
+        keep = 0;
+        for (size_t i = 0; i < taken.size(); ++i)
+            if (taken[i].total < best) best = taken[i].total, keep = i + 1;
+    }
+    on_fpga = keep ? taken[keep - 1].on_fpga : 0;
+    passes = keep ? taken[keep - 1].passes : 0;
+    f_raw = keep ? taken[keep - 1].f : 0.0;
+    g_raw = keep ? taken[keep - 1].g : g_all;
+    x_fpga = keep;
+    for (size_t i = 0; i < keep; ++i) skip_slot_[taken[i].r] = 1;
     last_split_ = {on_fpga, pairs};
     if (!on_fpga) {
         skip_slot_.clear();

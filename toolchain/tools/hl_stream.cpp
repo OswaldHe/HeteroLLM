@@ -9,16 +9,20 @@
  *             [--requests 32 --locality 0.7]  (token t from request t % requests: shared experts)
  *             [--seed 1] [--policies dense_only,static,dynamic] [--route-cap 16] [--apply-cap 0]
  *             [--no-steal] [--repeat 3] [--bitstream <moe_router.xclbin>] [--out result.json]
+ *             [--ffn-bitstream <moe_gffn.xclbin>]
  *
  * With HIP=1 the dense unit is the GPU; with TAPA=1 and --bitstream the DF unit is the
  * U55C router kernel (HETEROLLM_XRT_DEVICE: XRT device index). Without them the units are
- * emulated on the host (functional check only).
+ * emulated on the host (functional check only). --ffn-bitstream instead loads the U55C's
+ * grouped expert FFN (one bitstream at a time): the router stays on the GPU, and a policy
+ * with +split runs each group's expert FFNs split between the GPU and the U55C (ffn="split").
  */
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
@@ -38,7 +42,7 @@ struct Args {
     int64_t tokens = 128, resident = 32, repeat = 3, requests = 0;
     double locality = 0.0;
     uint64_t seed = 1;
-    std::string arrival = "burst", policies = "dense_only,static,dynamic", bitstream, out;
+    std::string arrival = "burst", policies = "dense_only,static,dynamic", bitstream, ffn_bitstream, out;
     size_t route_cap = 16, apply_cap = 0;
     bool steal = true;
 };
@@ -60,6 +64,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--arrival") a.arrival = val();
         else if (k == "--policies") a.policies = val();
         else if (k == "--bitstream") a.bitstream = val();
+        else if (k == "--ffn-bitstream") a.ffn_bitstream = val();
         else if (k == "--out") a.out = val();
         else if (k == "--route-cap") a.route_cap = std::stoul(val());
         else if (k == "--apply-cap") a.apply_cap = std::stoul(val());
@@ -113,9 +118,13 @@ int main(int argc, char** argv) {
     try {
         const Args a = parse(argc, argv);
         rt::register_library();
-        const bool gpu = hip::available(), fpga = tapa_df::available() && !a.bitstream.empty();
+        if (!a.bitstream.empty() && !a.ffn_bitstream.empty())
+            throw std::invalid_argument("--bitstream and --ffn-bitstream: one bitstream at a time");
+        const bool gpu = hip::available(), fpga = tapa_df::available() && !a.bitstream.empty(),
+                   fpga_ffn = tapa_df::available() && !a.ffn_bitstream.empty();
         if (gpu) hip::install(0);
         if (fpga) tapa_df::install("u55c", a.bitstream);
+        if (fpga_ffn) tapa_df::install("u55c", a.ffn_bitstream);
 
         rt::Params p;
         p.num = {{"resident", static_cast<double>(a.resident)}, {"requests", static_cast<double>(a.requests)},
@@ -128,16 +137,23 @@ int main(int argc, char** argv) {
         const size_t N = static_cast<size_t>(a.tokens);
         e.example_inputs(src, {{"tokens", a.tokens}}, a.seed, pf);
         Plan plan = src.uniform_plan(Location::DENSE);
-        plan.stages["compute_rel+retrieval"] = Location::DF;
+        if (!fpga_ffn) plan.stages["compute_rel+retrieval"] = Location::DF;  // the router on the DF unit (or emulated)
         src.apply_plan(src.insert_transfers(plan));
         src.read_memory();
         auto& table = src.get<lib::moe::RouterTable>();
         auto& bank = src.get<lib::moe::ExpertBank>();
         auto& tokens = src.get<lib::moe::TokenBatch>();
         for (Location l : {Location::DENSE, Location::DF})
-            if (!table.resident_on(l)) table.copy(table.residency().front(), l, "stream:table");
-        TokenStream ts(tokens, table, bank, src.stages().at(1), alt.stages().at(1), src.stages().at(2));
+            if (!table.resident_on(l) && !(fpga_ffn && l == Location::DF)) table.copy(table.residency().front(), l, "stream:table");
+        TokenStream ts(tokens, table, bank, fpga_ffn ? nullptr : src.stages().at(1), alt.stages().at(1), src.stages().at(2));
         auto grouped_ffn = std::make_shared<lib::moe::ExpertFFN>(true);
+        std::shared_ptr<lib::moe::ExpertFFN> split_ffn;
+#ifdef HETEROLLM_WITH_TAPA
+        if (fpga_ffn) {
+            split_ffn = std::make_shared<lib::moe::ExpertFFN>(true);
+            split_ffn->set_fpga(std::make_shared<lib::moe::FpgaGroupedFFN>());
+        }
+#endif
         std::set<int32_t> resident;
         for (int32_t id : bank.field_to_vector<int32_t>(3)) resident.insert(id);
         rt::StreamOps ops = ts.ops();
@@ -146,8 +162,15 @@ int main(int argc, char** argv) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
         while (std::chrono::steady_clock::now() < until) {
             ops.dense({0});
-            ops.front_df({0});
-            ops.back({0});
+            if (ops.front_df) ops.front_df({0}), ops.back({0});  // back: FFNs of DF-routed tokens
+        }
+        if (split_ffn) {  // the experts' lane layout to the U55C's HBM, and both sides' cost models
+            ts.set_dense_ffn(split_ffn);
+            std::vector<size_t> all(N);
+            std::iota(all.begin(), all.end(), 0);
+            for (int r = 0; r < 5; ++r) ops.dense(all);
+            ts.set_dense_ffn(src.stages().at(2));
+            ts.clear();
         }
         rt::StreamPolicy model;
         for (size_t n = 1; n <= N; n *= 2) {
@@ -156,17 +179,18 @@ int main(int argc, char** argv) {
             std::vector<double> df, back, dense;
             const int reps = n <= 32 ? 5 : 2;
             // untimed first: a new size grows the units' buffers (and, poisoned, fills them)
-            ops.front_df(q);
-            ops.back(q);
+            if (ops.front_df) ops.front_df(q), ops.back(q);
             ops.dense(q);
             for (int r = 0; r < reps; ++r) {
-                df.push_back(time_us([&] { ops.front_df(q); }));
-                back.push_back(time_us([&] { ops.back(q); }));
+                if (ops.front_df) {
+                    df.push_back(time_us([&] { ops.front_df(q); }));
+                    back.push_back(time_us([&] { ops.back(q); }));
+                }
                 dense.push_back(time_us([&] { ops.dense(q); }));
             }
             const double nd = static_cast<double>(n);
-            model.front_df.points.emplace_back(nd, median(df));
-            model.back.points.emplace_back(nd, median(back));
+            if (!df.empty()) model.front_df.points.emplace_back(nd, median(df));
+            if (!back.empty()) model.back.points.emplace_back(nd, median(back));
             model.front_dense.points.emplace_back(nd, std::max(1.0, median(dense) - median(back)));
             std::fprintf(stderr, "model n=%zu: front df %.1f us, back %.1f us, front+back dense %.1f us\n", n, median(df),
                          median(back), median(dense));
@@ -191,7 +215,7 @@ int main(int argc, char** argv) {
         out["requests"] = a.requests;
         out["locality"] = a.locality;
         out["seed"] = a.seed;
-        out["devices"] = {{"dense", gpu ? "hip" : "emulated"}, {"df", fpga ? "u55c" : "emulated"}};
+        out["devices"] = {{"dense", gpu ? "hip" : "emulated"}, {"df", fpga ? "u55c" : fpga_ffn ? "u55c (expert FFN)" : "emulated"}};
         out["full_batch_dense_us"] = ref_run.makespan_us();
         out["model"] = nlohmann::json::object();
         for (const auto& [name, m] : {std::pair<std::string, const rt::BatchLatency*>{"front_df", &model.front_df},
@@ -205,8 +229,9 @@ int main(int argc, char** argv) {
             sc["arrival"] = spec;
             sc["results"] = nlohmann::json::array();
             for (const std::string& name : split(a.policies)) {
-                // policy[+grouped][+reuse][+cap<n>][+wait<us>]: grouped = the expert-grouped FFN for
-                // DF-routed tokens, reuse = back groups by shared resident experts
+                // policy[+grouped][+split][+reuse][+cap<n>][+wait<us>]: grouped = the expert-grouped FFN,
+                // split = the grouped FFN split between the GPU and the U55C (--ffn-bitstream), reuse =
+                // back groups by shared resident experts
                 rt::StreamPolicy pol = model;
                 std::vector<std::string> mods;
                 for (size_t p0 = 0; p0 <= name.size();) {
@@ -218,9 +243,10 @@ int main(int argc, char** argv) {
                 pol.route_cap = a.route_cap;
                 pol.apply_cap = a.apply_cap;
                 pol.steal = a.steal;
-                bool grouped = false;
+                bool grouped = false, use_split = false;
                 for (size_t m = 1; m < mods.size(); ++m) {
                     if (mods[m] == "grouped") grouped = true;
+                    else if (mods[m] == "split") grouped = use_split = true;
                     else if (mods[m] == "reuse") pol.reuse = true;
                     else if (mods[m].rfind("cap", 0) == 0) pol.apply_cap = std::stoul(mods[m].substr(3));
                     else if (mods[m].rfind("wait", 0) == 0) pol.max_wait_us = std::stod(mods[m].substr(4));
@@ -228,7 +254,12 @@ int main(int argc, char** argv) {
                 }
                 // grouped: the grouped FFN for every token (dense_only+grouped: an ablation, the
                 // GPU-only baseline with the grouped kernel)
-                const auto ffn_of = [&](bool g) { return g ? std::static_pointer_cast<BaseStage>(grouped_ffn) : src.stages().at(2); };
+                if (use_split && !split_ffn) continue;  // no --ffn-bitstream
+                const auto ffn_of = [&](bool g) {
+                    return use_split ? std::static_pointer_cast<BaseStage>(split_ffn)
+                           : g       ? std::static_pointer_cast<BaseStage>(grouped_ffn)
+                                     : src.stages().at(2);
+                };
                 ts.set_back_ffn(ffn_of(grouped));
                 ts.set_dense_ffn(ffn_of(grouped));
                 if (pol.kind != rt::StreamPolicy::Kind::DENSE_ONLY && !ops.front_df) continue;
@@ -276,7 +307,7 @@ int main(int argc, char** argv) {
                 last["policy"] = name;
                 last["reuse"] = pol.reuse;
                 last["max_wait_us"] = pol.max_wait_us;
-                last["back_ffn"] = grouped ? "grouped" : "pairs";
+                last["back_ffn"] = use_split ? "split" : grouped ? "grouped" : "pairs";
                 last["expert_reads"] = reads;
                 last["expert_pairs"] = pairs;
                 std::printf("%-24s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "

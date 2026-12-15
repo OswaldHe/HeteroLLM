@@ -151,7 +151,8 @@ public:
     /// expert) by its size class 1 / 2 / 4 / 8 / 16 (GPU_CHUNK_US, "c0,a1,a2,a4,a8,a16"); FPGA,
     /// FIXED_US a call, PASS_US per pass of up to GF_P tokens of one expert, TOKEN_US per token
     /// moved. Each side's model is scaled by its measured / predicted time, averaged over the
-    /// calls (a call more than 3x off is left out; ADAPT=0: off).
+    /// calls (a call more than 3x off is left out; ADAPT=0: off). A split must beat the GPU alone
+    /// by the host's own time around it (HOST_US + HOST_TOKEN_US a token).
     void set_fpga(std::shared_ptr<FpgaGroupedFFN> f) { fpga_ = std::move(f); }
     /// Pairs the last split call gave the FPGA, and all its pairs.
     std::pair<size_t, size_t> last_split() const { return last_split_; }
