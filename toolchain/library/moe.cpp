@@ -463,8 +463,20 @@ void register_pipeline() {
         b.assign_field<float>(5, bias, {d.E});
         const float ws = 1.0f / 32767.0f;
         b.assign_field<float>(6, std::vector<float>{ws, 0.0f, ws, 0.0f, ws, 0.0f}, {6});
-        // The prologue's global int16 quantization of the hidden states.
+        // The prologue's global int16 quantization of the hidden states. requests = n, locality = a:
+        // token t belongs to request t % n, and its hidden state mixes the request's topic vector
+        // (weight sqrt(a)) with its own noise (sqrt(1 - a)), so tokens of a request share experts
+        // (a = 0.7: 2.9 of 8 against 0.4 across requests, as routed here).
         auto x = random_floats(N * d.H, seed + 5);
+        const size_t nreq = static_cast<size_t>(std::max<int64_t>(0, params.geti("requests", 0)));
+        const float loc = static_cast<float>(params.get("locality", 0.0));
+        if (nreq > 0 && loc > 0.0f) {
+            if (loc > 1.0f) throw FormatError("moe: locality must be in [0, 1]");
+            const auto topic = random_floats(nreq * d.H, seed + 6);
+            const float wt = std::sqrt(loc), wn = std::sqrt(1.0f - loc);
+            for (size_t t = 0; t < N; ++t)
+                for (size_t i = 0; i < d.H; ++i) x[t * d.H + i] = wt * topic[(t % nreq) * d.H + i] + wn * x[t * d.H + i];
+        }
         float mx = 0.0f;
         for (float v : x) mx = std::max(mx, std::fabs(v));
         const float xs = mx > 0.0f ? mx / 32767.0f : 1.0f, inv = 1.0f / xs;

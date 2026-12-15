@@ -6,6 +6,7 @@
  *        and checks every policy's outputs against one full batch on the dense unit.
  *
  *   hl_stream [--tokens 128] [--resident 32] [--arrival burst,poisson:<mean us>,uniform:<gap us>,...]
+ *             [--requests 32 --locality 0.7]  (token t from request t % requests: shared experts)
  *             [--seed 1] [--policies dense_only,static,dynamic] [--route-cap 16] [--apply-cap 0]
  *             [--no-steal] [--repeat 3] [--bitstream <moe_router.xclbin>] [--out result.json]
  *
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -33,7 +35,8 @@ using lib::moe::TokenStream;
 namespace {
 
 struct Args {
-    int64_t tokens = 128, resident = 32, repeat = 3;
+    int64_t tokens = 128, resident = 32, repeat = 3, requests = 0;
+    double locality = 0.0;
     uint64_t seed = 1;
     std::string arrival = "burst", policies = "dense_only,static,dynamic", bitstream, out;
     size_t route_cap = 16, apply_cap = 0;
@@ -50,6 +53,8 @@ Args parse(int argc, char** argv) {
         };
         if (k == "--tokens") a.tokens = std::stoll(val());
         else if (k == "--resident") a.resident = std::stoll(val());
+        else if (k == "--requests") a.requests = std::stoll(val());
+        else if (k == "--locality") a.locality = std::stod(val());
         else if (k == "--repeat") a.repeat = std::stoll(val());
         else if (k == "--seed") a.seed = std::stoull(val());
         else if (k == "--arrival") a.arrival = val();
@@ -113,7 +118,8 @@ int main(int argc, char** argv) {
         if (fpga) tapa_df::install("u55c", a.bitstream);
 
         rt::Params p;
-        p.num = {{"resident", static_cast<double>(a.resident)}};
+        p.num = {{"resident", static_cast<double>(a.resident)}, {"requests", static_cast<double>(a.requests)},
+                 {"locality", a.locality}};
         rt::Params pf = p, pd = p;
         pf.str["indexer"] = fpga ? "fpga_router" : "fused";
         pd.str["indexer"] = "fused";
@@ -132,6 +138,8 @@ int main(int argc, char** argv) {
             if (!table.resident_on(l)) table.copy(table.residency().front(), l, "stream:table");
         TokenStream ts(tokens, table, bank, src.stages().at(1), alt.stages().at(1), src.stages().at(2));
         auto grouped_ffn = std::make_shared<lib::moe::ExpertFFN>(true);
+        std::set<int32_t> resident;
+        for (int32_t id : bank.field_to_vector<int32_t>(3)) resident.insert(id);
         rt::StreamOps ops = ts.ops();
 
         // Warm-up (host clocks, kernels, resident router keys), then per-size latency models.
@@ -176,6 +184,8 @@ int main(int argc, char** argv) {
         nlohmann::json out;
         out["tokens"] = N;
         out["resident"] = a.resident;
+        out["requests"] = a.requests;
+        out["locality"] = a.locality;
         out["seed"] = a.seed;
         out["devices"] = {{"dense", gpu ? "hip" : "emulated"}, {"df", fpga ? "u55c" : "emulated"}};
         out["full_batch_dense_us"] = ref_run.makespan_us();
@@ -221,6 +231,7 @@ int main(int argc, char** argv) {
                 std::vector<double> mk, mean, p99;
                 nlohmann::json last;
                 double err = 0.0, ids_match = 0.0;
+                size_t reads = 0, pairs = 0;  // resident expert weight reads of the FFN calls (grouped), (token, expert) pairs
                 for (int64_t r = 0; r < a.repeat; ++r) {
                     ts.clear();
                     const rt::StreamResult res = rt::run_stream(arr, pol, ops);
@@ -236,6 +247,14 @@ int main(int argc, char** argv) {
                         size_t same = 0;
                         for (size_t i = 0; i < ids.size(); ++i) same += ids[i] == ref_ids[i];
                         ids_match = ids.empty() ? 0.0 : static_cast<double>(same) / static_cast<double>(ids.size());
+                        const size_t K = N ? ids.size() / N : 0;
+                        for (const rt::StreamGroup& b : res.backs) {
+                            std::set<int32_t> used;
+                            for (size_t q : b.queries)
+                                for (size_t k = 0; k < K; ++k)
+                                    if (resident.count(ids[q * K + k])) used.insert(ids[q * K + k]), ++pairs;
+                            reads += used.size();
+                        }
                     }
                 }
                 const bool pass = err <= 1e-3 && ids_match >= 0.999;
@@ -254,10 +273,12 @@ int main(int argc, char** argv) {
                 last["reuse"] = pol.reuse;
                 last["max_wait_us"] = pol.max_wait_us;
                 last["back_ffn"] = grouped ? "grouped" : "pairs";
+                last["expert_reads"] = reads;
+                last["expert_pairs"] = pairs;
                 std::printf("%-24s tokens %zu arrival %-14s makespan %9.1f us  mean latency %9.1f us  p99 %9.1f us  "
-                            "(front on DF %s of %zu)  err %.2e ids %.4f %s\n",
+                            "(front on DF %s of %zu)  expert reads %zu of %zu pairs  err %.2e ids %.4f %s\n",
                             name.c_str(), N, spec.c_str(), median(mk), median(mean), median(p99),
-                            last["front_on_df"].dump().c_str(), N, err, ids_match, pass ? "ok" : "CHECK FAILED");
+                            last["front_on_df"].dump().c_str(), N, reads, pairs, err, ids_match, pass ? "ok" : "CHECK FAILED");
                 std::fflush(stdout);
                 sc["results"].push_back(last);
             }
