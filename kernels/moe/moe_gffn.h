@@ -266,7 +266,7 @@ void gf_swiglu(const int n_pass, const float xs, const float dq0, const float dq
             mx[t] = 0.0f;
         }
         for (int r = 0; r < GF_I; ++r) {
-#pragma HLS pipeline II = 2
+#pragma HLS pipeline II = 8  // a row every 8 cycles: the lanes make one every 14
             const gf_acc a1 = s1_in.read();
             const gf_acc a3 = s1_in.read();
             for (int t = 0; t < GF_P; ++t) {
@@ -319,7 +319,7 @@ void gf_swiglu(const int n_pass, const float xs, const float dq0, const float dq
 // The pass's earlier outputs of its tokens (not for a token's first pass), once the previous
 // pass's writes are acknowledged. At most GF_YD output lines ahead of the ones gf_y_write has
 // finished (a credit each): the old lines never fill their stream, so the read channel of the
-// HBM bank that gf_y_write writes to never waits on gf_y_write.
+// HBM bank that gf_y_store writes to never waits on gf_y_write.
 constexpr int GF_YD = 4;
 void gf_y_read(const int n_pass, tapa::istream<gf_wline>& wk, tapa::istream<bool>& done_in,
                tapa::istream<bool>& credit_in, tapa::async_mmap<gf_fline>& y_rd_mem, tapa::ostream<gf_fline>& out) {
@@ -357,15 +357,18 @@ void gf_y_read(const int n_pass, tapa::istream<gf_wline>& wk, tapa::istream<bool
     }
 }
 
-// Output line j of each token: lane l's j-th W2 sums are rows 16 j + l.
+// Output line j of each token: lane l's j-th W2 sums are rows 16 j + l. Per line, the lanes' sums
+// once, then the pass's tokens' lines (with their earlier outputs, when not their first pass) to
+// gf_y_store; a credit to gf_y_read per finished line.
 void gf_y_write(const int n_pass, const float dq4, const float dq5, tapa::istream<gf_wline>& wk,
                 tapa::istream<gf_pf>& is_in, tapa::istreams<gf_acc, GF_L>& s2_in, tapa::istream<gf_fline>& old_in,
-                tapa::ostream<bool>& credit_out, tapa::ostream<bool>& done_out, tapa::async_mmap<gf_fline>& y_wr_mem) {
+                tapa::ostream<bool>& credit_out, tapa::ostream<int>& n_out, tapa::ostream<int>& addr_out,
+                tapa::ostream<gf_fline>& data_out) {
     for (int pass = 0; pass < n_pass; ++pass) {
         const gf_wline w = wk.read();
         const gf_pf is = is_in.read();
         const int nt = w[GF_W_NT];
-        const int n = nt * GF_YV;
+        n_out.write(nt * GF_YV);
         bool reads = false;  // gf_y_read reads this pass (and takes credits)
         for (int t = 0; t < GF_P; ++t) {
 #pragma HLS unroll
@@ -377,52 +380,47 @@ void gf_y_write(const int n_pass, const float dq4, const float dq5, tapa::istrea
 #pragma HLS unroll
             rw[t] = tapa::bit_cast<float>(w[GF_W_RW + t]);
         }
-        gf_acc a[GF_L];
+        for (int j = 0; j < GF_YV; ++j) {
+            gf_acc a[GF_L];
 #pragma HLS array_partition variable = a complete
-        int i_resp = 0;
-        bool have = false;
-        for (int j = 0, t = 0, i_req = 0; i_req < GF_YV * GF_P;) {
-#pragma HLS pipeline II = 1
-            if (!have) {  // line j's sums, once
-                for (int l = 0; l < GF_L; ++l) {
+            for (int l = 0; l < GF_L; ++l) {
 #pragma HLS unroll
-                    a[l] = s2_in[l].read();
-                }
-                have = true;
+                a[l] = s2_in[l].read();
             }
-            const bool live = t < nt;
-            const bool acc_old = live && !w[GF_W_FIRST + t];
-            if (!live || (!y_wr_mem.write_addr.full() && !y_wr_mem.write_data.full() && (!acc_old || !old_in.empty()))) {
-                if (live) {
+            for (int t = 0; t < GF_P; ++t) {
+#pragma HLS pipeline II = 2  // ~45 cycles a line with the pipeline's depth: 20K a pass, under the lanes' 29K
+                if (t < nt) {
+                    const bool acc_old = !w[GF_W_FIRST + t];
                     gf_fline old;
-                    if (acc_old) old_in.try_read(old);
+                    if (acc_old) old = old_in.read();  // requested already: gf_y_read is GF_YD lines ahead
                     gf_fline o;
                     for (int l = 0; l < GF_L; ++l) {
 #pragma HLS unroll
                         const float c = rw[t] * (static_cast<float>(a[l][t]) * dq4 * is[t] + dq5);
                         o[l] = acc_old ? old[l] + c : c;
                     }
-                    y_wr_mem.write_addr.try_write(w[GF_W_TOK + t] * GF_YV + j);
-                    y_wr_mem.write_data.try_write(o);
-                }
-                ++i_req;
-                if (t == GF_P - 1) {
-                    if (reads && j < GF_YV - GF_YD) credit_out.write(true);
-                    t = 0;
-                    ++j;
-                    have = false;
-                } else {
-                    ++t;
+                    addr_out.write(w[GF_W_TOK + t] * GF_YV + j);
+                    data_out.write(o);
                 }
             }
-            if (!y_wr_mem.write_resp.empty()) {
-                bool ok = false;
-                const uint8_t resp = y_wr_mem.write_resp.read(ok);
-                if (ok) i_resp += static_cast<int>(resp) + 1;
-            }
+            if (reads && j < GF_YV - GF_YD) credit_out.write(true);
         }
-        while (i_resp < n) {
+    }
+}
+
+// The output lines to HBM; once a pass's writes are acknowledged, gf_y_read may read the next pass's.
+void gf_y_store(const int n_pass, tapa::istream<int>& n_in, tapa::istream<int>& addr_in,
+                tapa::istream<gf_fline>& data_in, tapa::ostream<bool>& done_out, tapa::async_mmap<gf_fline>& y_wr_mem) {
+    for (int pass = 0; pass < n_pass; ++pass) {
+        const int n = n_in.read();
+        for (int i_req = 0, i_resp = 0; i_resp < n;) {
 #pragma HLS pipeline II = 1
+            if ((i_req < n) & !addr_in.empty() & !data_in.empty() & !y_wr_mem.write_addr.full() &
+                !y_wr_mem.write_data.full()) {
+                y_wr_mem.write_addr.try_write(addr_in.read());
+                y_wr_mem.write_data.try_write(data_in.read());
+                ++i_req;
+            }
             if (!y_wr_mem.write_resp.empty()) {
                 bool ok = false;
                 const uint8_t resp = y_wr_mem.write_resp.read(ok);
@@ -452,6 +450,9 @@ void moe_gffn_top(const int n_pass, const float xs, const float dq0, const float
     tapa::stream<gf_fline, 64> old("old");
     tapa::stream<bool, 2> done("done");
     tapa::stream<bool, 16> credit("credit");
+    tapa::stream<int, 4> yn("yn");
+    tapa::stream<int, 32> yaddr("yaddr");
+    tapa::stream<gf_fline, 32> ydata("ydata");
     tapa::task()
         .invoke<tapa::join>(gf_dispatch, n_pass, work_mem, wk_x, wk_lane, wk_yr, wk_yw)
         .invoke<tapa::join>(gf_read_x, n_pass, wk_x, x_mem, x_head)
@@ -463,7 +464,8 @@ void moe_gffn_top(const int n_pass, const float xs, const float dq0, const float
         .invoke<tapa::join>(gf_op_sink, n_pass, op_chain)
         .invoke<tapa::join>(gf_s1_merge, n_pass, s1, s1m)
         .invoke<tapa::join>(gf_y_read, n_pass, wk_yr, done, credit, y_rd_mem, old)
-        .invoke<tapa::join>(gf_y_write, n_pass, dq4, dq5, wk_yw, is, s2, old, credit, done, y_wr_mem);
+        .invoke<tapa::join>(gf_y_write, n_pass, dq4, dq5, wk_yw, is, s2, old, credit, yn, yaddr, ydata)
+        .invoke<tapa::join>(gf_y_store, n_pass, yn, yaddr, ydata, done, y_wr_mem);
 }
 
 #endif  // __MOE_GFFN_H__
