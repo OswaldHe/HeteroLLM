@@ -155,6 +155,10 @@ int main(int argc, char** argv) {
             std::iota(q.begin(), q.end(), 0);
             std::vector<double> df, back, dense;
             const int reps = n <= 32 ? 5 : 2;
+            // untimed first: a new size grows the units' buffers (and, poisoned, fills them)
+            ops.front_df(q);
+            ops.back(q);
+            ops.dense(q);
             for (int r = 0; r < reps; ++r) {
                 df.push_back(time_us([&] { ops.front_df(q); }));
                 back.push_back(time_us([&] { ops.back(q); }));
