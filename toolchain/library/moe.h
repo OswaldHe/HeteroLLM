@@ -146,8 +146,9 @@ public:
     bool grouped() const { return grouped_; }
     /// ffn="split" (with grouped): per call, the experts whose tokens the U55C finishes sooner run
     /// there (FpgaGroupedFFN, concurrently), the others in the GPU's grouped kernel; the FPGA's
-    /// rows are added to the GPU's. Per-expert cost models (us), HETEROLLM_MOE_SPLIT_*: GPU
-    /// GPU_US + GPU_TOKEN_US per token, FPGA PASS_US per pass of up to GF_P tokens, plus FIXED_US.
+    /// rows are added to the GPU's. Cost models (us), HETEROLLM_MOE_SPLIT_*: GPU, the grouped
+    /// kernel's time for its pairs (GPU_TABLE, "pairs:us,..."); FPGA, PASS_US per pass of up to
+    /// GF_P tokens of one expert, plus FIXED_US a call.
     void set_fpga(std::shared_ptr<FpgaGroupedFFN> f) { fpga_ = std::move(f); }
     /// Pairs the last split call gave the FPGA, and all its pairs.
     std::pair<size_t, size_t> last_split() const { return last_split_; }

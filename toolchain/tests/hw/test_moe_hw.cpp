@@ -203,8 +203,8 @@ TEST_CASE("hw: the expert-split MoE FFN (GPU grouped kernel + U55C) matches the 
     hip::install(0);
     tapa_df::install("u55c", bit ? bit : "");
     // Two resident experts every token selects; the cost model puts one of them on the FPGA
-    // (two passes there: 150 + 2 x 200 us against 250 + 19 x 6 us on the GPU).
-    setenv("HETEROLLM_MOE_SPLIT_PASS_US", "200", 0);
+    // (two passes there, 150 + 2 x 20 us, against 259 us for the GPU's 12 pairs and 129 us for 6).
+    setenv("HETEROLLM_MOE_SPLIT_PASS_US", "20", 0);
     runtime::Params p;
     p.num = {{"resident", 2}, {"route_to_resident", 1}};
     runtime::Params ps = p;

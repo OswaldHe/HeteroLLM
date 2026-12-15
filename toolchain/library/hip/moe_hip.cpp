@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <exception>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../moe.h"
@@ -668,6 +670,32 @@ double split_env(const char* name, double def) {
     const char* e = std::getenv(name);
     return e ? std::atof(e) : def;
 }
+
+// The grouped kernel's time (us) for a number of (token, expert) pairs, piecewise linear through
+// "pairs:us,..." (HETEROLLM_MOE_SPLIT_GPU_TABLE). Default: measured on the MI210 (7168 x 2048
+// experts); it depends on the pairs, not on how many experts they fall on.
+double gpu_split_us(double pairs) {
+    static const std::vector<std::pair<double, double>> table = [] {
+        std::vector<std::pair<double, double>> t{{0, 0}};
+        const char* e = std::getenv("HETEROLLM_MOE_SPLIT_GPU_TABLE");
+        const std::string spec = e ? e : "32:690,128:2500,512:4150,1024:8100,4096:30960";
+        size_t i = 0;
+        while (i < spec.size()) {
+            const size_t c = spec.find(',', i), end = c == std::string::npos ? spec.size() : c;
+            const std::string item = spec.substr(i, end - i);
+            const size_t colon = item.find(':');
+            if (colon != std::string::npos) t.push_back({std::atof(item.c_str()), std::atof(item.c_str() + colon + 1)});
+            i = end + 1;
+        }
+        std::sort(t.begin(), t.end());
+        return t;
+    }();
+    size_t k = 1;
+    while (k + 1 < table.size() && pairs > table[k].first) ++k;
+    const auto [p0, u0] = table[k - 1];
+    const auto [p1, u1] = table[k];
+    return p1 == p0 ? u1 : u0 + (u1 - u0) * (pairs - p0) / (p1 - p0);  // extrapolates past the last point
+}
 }  // namespace
 
 void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
@@ -690,28 +718,28 @@ void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const Toke
         const int rel = slot_host_.at(static_cast<size_t>(ids[tk]));
         if (rel >= 0) ++n_of[static_cast<size_t>(rel)], ++pairs;
     }
-    // Experts to the FPGA, cheapest there relative to the GPU first, while that shortens the
-    // slower side (both sides run at once).
-    static const double g0 = split_env("HETEROLLM_MOE_SPLIT_GPU_US", 250.0),
-                        g1 = split_env("HETEROLLM_MOE_SPLIT_GPU_TOKEN_US", 19.0),
-                        fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 390.0),
+    // Experts to the FPGA, fewest passes per pair first, while that shortens the slower side
+    // (both sides run at once). GPU: the grouped kernel's time for the pairs it keeps; FPGA:
+    // PASS_US per pass of up to GF_P tokens of one expert, plus FIXED_US a call.
+    static const double fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 390.0),
                         f0 = split_env("HETEROLLM_MOE_SPLIT_FIXED_US", 150.0);
     const size_t P = FpgaGroupedFFN::tokens_per_pass();
-    auto gpu_us = [&](size_t n) { return g0 + g1 * static_cast<double>(n); };
     auto fpga_us = [&](size_t n) { return fp * static_cast<double>((n + P - 1) / P); };
     std::vector<size_t> order;
-    double G = 0.0, F = 0.0;
     for (size_t r = 0; r < R; ++r)
-        if (n_of[r]) order.push_back(r), G += gpu_us(n_of[r]);
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t c) {
-        return fpga_us(n_of[a]) / gpu_us(n_of[a]) < fpga_us(n_of[c]) / gpu_us(n_of[c]);
+        if (n_of[r]) order.push_back(r);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t c) {
+        return fpga_us(n_of[a]) / static_cast<double>(n_of[a]) < fpga_us(n_of[c]) / static_cast<double>(n_of[c]);
     });
     skip_slot_.assign(R, 0);
     size_t on_fpga = 0;
+    double F = 0.0;
     for (size_t r : order) {
-        const double F2 = (F == 0.0 ? f0 : F) + fpga_us(n_of[r]), G2 = G - gpu_us(n_of[r]);
+        const double F2 = (F == 0.0 ? f0 : F) + fpga_us(n_of[r]);
+        const double G = gpu_split_us(static_cast<double>(pairs - on_fpga)),
+                     G2 = gpu_split_us(static_cast<double>(pairs - on_fpga - n_of[r]));
         if (std::max(F2, G2) >= std::max(F, G)) continue;
-        F = F2, G = G2;
+        F = F2;
         skip_slot_[r] = 1;
         on_fpga += n_of[r];
     }
