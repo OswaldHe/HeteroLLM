@@ -192,4 +192,33 @@ TEST_CASE("hw: the U55C grouped expert FFN (kernels/moe/moe_gffn.h) matches the 
         check_close(y, field_of<float>(ref, "output"), 1e-3);
     }
 }
+TEST_CASE("hw: the expert-split MoE FFN (GPU grouped kernel + U55C) matches the functional definition") {
+    if (!hip::available()) {
+        MESSAGE("no HIP GPU visible: skipped");
+        return;
+    }
+    runtime::register_library();
+    DeviceGuard guard;
+    const char* bit = std::getenv("HETEROLLM_MOE_GFFN_BITSTREAM");
+    hip::install(0);
+    tapa_df::install("u55c", bit ? bit : "");
+    // Two resident experts every token selects; the cost model puts one of them on the FPGA
+    // (two passes there: 150 + 2 x 200 us against 250 + 19 x 6 us on the GPU).
+    setenv("HETEROLLM_MOE_SPLIT_PASS_US", "200", 0);
+    runtime::Params p;
+    p.num = {{"resident", 2}, {"route_to_resident", 1}};
+    runtime::Params ps = p;
+    ps.str["ffn"] = "split";
+    Pipeline ref = run(p, 6, nullptr);
+    auto& e = runtime::Registry::get().at("moe");
+    Pipeline s = e.make(ps);
+    e.example_inputs(s, {{"tokens", 6}}, 3, ps);
+    s.apply_plan(s.insert_transfers(s.uniform_plan(Location::DENSE)));
+    s.read_memory();
+    s.forward();
+    auto* ffn = dynamic_cast<moe::ExpertFFN*>(s.stages().back().get());
+    REQUIRE(ffn);
+    CHECK(ffn->last_split() == std::pair<size_t, size_t>{6, 12});
+    check_close(field_of<float>(s, "output"), field_of<float>(ref, "output"), 1e-3);
+}
 #endif

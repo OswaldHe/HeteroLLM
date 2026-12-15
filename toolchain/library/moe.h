@@ -135,6 +135,8 @@ private:
     float route_scale_;
 };
 
+class FpgaGroupedFFN;
+
 /// grouped = true (ffn="grouped"): the dense kernel reads each resident expert's weights once per
 /// call for all the call's tokens that selected it (pairs grouped by expert, up to 16 per pass)
 /// instead of once per (token, expert) pair; the outputs are bitwise the same.
@@ -142,6 +144,13 @@ class ExpertFFN : public ApplyMem<ExpertBank, ExpertSel, NoData, TokenBatch, MoE
 public:
     explicit ExpertFFN(bool grouped = false) : grouped_(grouped) { HETEROLLM_NATIVE_DENSE(); }
     bool grouped() const { return grouped_; }
+    /// ffn="split" (with grouped): per call, the experts whose tokens the U55C finishes sooner run
+    /// there (FpgaGroupedFFN, concurrently), the others in the GPU's grouped kernel; the FPGA's
+    /// rows are added to the GPU's. Per-expert cost models (us), HETEROLLM_MOE_SPLIT_*: GPU
+    /// GPU_US + GPU_TOKEN_US per token, FPGA PASS_US per pass of up to GF_P tokens, plus FIXED_US.
+    void set_fpga(std::shared_ptr<FpgaGroupedFFN> f) { fpga_ = std::move(f); }
+    /// Pairs the last split call gave the FPGA, and all its pairs.
+    std::pair<size_t, size_t> last_split() const { return last_split_; }
 
 protected:
     void run_ref_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
@@ -149,10 +158,14 @@ protected:
     void run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) override;
     void run_grouped_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y);
     void run_pairs_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y);
+    void run_split_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y);
 #endif
 
 private:
     bool grouped_;
+    std::shared_ptr<FpgaGroupedFFN> fpga_;
+    std::vector<char> skip_slot_;  ///< resident slots the grouped kernel leaves out (run on the FPGA)
+    std::pair<size_t, size_t> last_split_{0, 0};
     std::vector<int32_t> slot_host_;  ///< global expert id -> resident slot (-1), per bank version
     uint64_t slot_version_ = ~0ull;
 };

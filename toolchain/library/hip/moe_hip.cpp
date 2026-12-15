@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <exception>
+#include <thread>
 #include <vector>
 
 #include "../moe.h"
@@ -25,8 +28,8 @@ void check(hipError_t e, const char* what) {
 }
 
 void* scratch(int slot, size_t bytes) {
-    static thread_local void* ptr[12] = {};
-    static thread_local size_t cap[12] = {};
+    static thread_local void* ptr[13] = {};
+    static thread_local size_t cap[13] = {};
     if (bytes > cap[slot]) {
         if (ptr[slot]) check(hipFree(ptr[slot]), "hipFree(scratch)");
         check(hipMalloc(&ptr[slot], bytes), "hipMalloc(scratch)");
@@ -528,7 +531,8 @@ void ExpertFFN::run_grouped_(const ExpertBank& b, const ExpertSel& sel, const To
     std::vector<std::vector<int32_t>> by_rel(b.resident());
     for (size_t tk = 0; tk < N * K; ++tk) {
         const int rel = slot_host_.at(static_cast<size_t>(sel_ids[tk]));
-        if (rel >= 0) by_rel[static_cast<size_t>(rel)].push_back(static_cast<int32_t>(tk));
+        if (rel >= 0 && (skip_slot_.empty() || !skip_slot_[static_cast<size_t>(rel)]))
+            by_rel[static_cast<size_t>(rel)].push_back(static_cast<int32_t>(tk));
     }
     constexpr int kClasses[5] = {1, 2, 4, 8, 16};
     std::vector<int32_t> by_class[5];
@@ -551,7 +555,9 @@ void ExpertFFN::run_grouped_(const ExpertBank& b, const ExpertSel& sel, const To
         check(hipMemset(y.data(here()), 0, N * H * sizeof(float)), "hipMemset");
         return;
     }
-    if (P == 1) return run_pairs_(b, sel, x, y);  // nothing to share: the per-pair kernels are faster
+    // nothing to share: the per-pair kernels are faster (they run every resident pair: not when
+    // some run elsewhere)
+    if (P == 1 && skip_slot_.empty()) return run_pairs_(b, sel, x, y);
     std::vector<int32_t> class_list;
     size_t class_off[6] = {0};
     for (int cl = 0; cl < 5; ++cl) {
@@ -646,9 +652,114 @@ void ExpertFFN::run_grouped_(const ExpertBank& b, const ExpertSel& sel, const To
 }
 
 void ExpertFFN::run_dense_kernel(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
-    if (grouped_) run_grouped_(b, sel, x, y);
+    if (fpga_) run_split_(b, sel, x, y);
+    else if (grouped_) run_grouped_(b, sel, x, y);
     else run_pairs_(b, sel, x, y);
 }
+
+#ifdef HETEROLLM_WITH_TAPA
+__global__ void add_into(float* y, const float* a, size_t n) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) y[i] += a[i];
+}
+
+namespace {
+double split_env(const char* name, double def) {
+    const char* e = std::getenv(name);
+    return e ? std::atof(e) : def;
+}
+}  // namespace
+
+void ExpertFFN::run_split_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
+    const size_t H = b.hidden(), N = x.tokens(), K = sel.dim(1), E = b.experts(), R = b.resident();
+    y.resize({N, H});
+    if (N == 0) return;
+    if (slot_version_ != b.version()) {
+        const auto ids = b.field_to_vector<int32_t>(3);
+        slot_host_.assign(E, -1);
+        for (size_t r = 0; r < ids.size(); ++r) slot_host_.at(static_cast<size_t>(ids[r])) = static_cast<int32_t>(r);
+        slot_version_ = b.version();
+    }
+    std::vector<int32_t> ids(N * K);
+    std::vector<float> rw(N * K);
+    check(hipMemcpy(ids.data(), sel.data(here()), N * K * sizeof(int32_t), hipMemcpyDeviceToHost), "ids D2H");
+    check(hipMemcpy(rw.data(), sel.field_data<float>(1, here()), N * K * sizeof(float), hipMemcpyDeviceToHost), "w D2H");
+    std::vector<size_t> n_of(R, 0);
+    size_t pairs = 0;
+    for (size_t tk = 0; tk < N * K; ++tk) {
+        const int rel = slot_host_.at(static_cast<size_t>(ids[tk]));
+        if (rel >= 0) ++n_of[static_cast<size_t>(rel)], ++pairs;
+    }
+    // Experts to the FPGA, cheapest there relative to the GPU first, while that shortens the
+    // slower side (both sides run at once).
+    static const double g0 = split_env("HETEROLLM_MOE_SPLIT_GPU_US", 250.0),
+                        g1 = split_env("HETEROLLM_MOE_SPLIT_GPU_TOKEN_US", 19.0),
+                        fp = split_env("HETEROLLM_MOE_SPLIT_PASS_US", 390.0),
+                        f0 = split_env("HETEROLLM_MOE_SPLIT_FIXED_US", 150.0);
+    const size_t P = FpgaGroupedFFN::tokens_per_pass();
+    auto gpu_us = [&](size_t n) { return g0 + g1 * static_cast<double>(n); };
+    auto fpga_us = [&](size_t n) { return fp * static_cast<double>((n + P - 1) / P); };
+    std::vector<size_t> order;
+    double G = 0.0, F = 0.0;
+    for (size_t r = 0; r < R; ++r)
+        if (n_of[r]) order.push_back(r), G += gpu_us(n_of[r]);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t c) {
+        return fpga_us(n_of[a]) / gpu_us(n_of[a]) < fpga_us(n_of[c]) / gpu_us(n_of[c]);
+    });
+    skip_slot_.assign(R, 0);
+    size_t on_fpga = 0;
+    for (size_t r : order) {
+        const double F2 = (F == 0.0 ? f0 : F) + fpga_us(n_of[r]), G2 = G - gpu_us(n_of[r]);
+        if (std::max(F2, G2) >= std::max(F, G)) continue;
+        F = F2, G = G2;
+        skip_slot_[r] = 1;
+        on_fpga += n_of[r];
+    }
+    last_split_ = {on_fpga, pairs};
+    if (!on_fpga) {
+        skip_slot_.clear();
+        return run_grouped_(b, sel, x, y);
+    }
+    std::vector<FpgaGroupedFFN::Pair> fp_pairs;
+    for (size_t t = 0; t < N; ++t)
+        for (size_t k = 0; k < K; ++k) {
+            const int rel = slot_host_.at(static_cast<size_t>(ids[t * K + k]));
+            if (rel >= 0 && skip_slot_[static_cast<size_t>(rel)])
+                fp_pairs.push_back({static_cast<int32_t>(t), rel, rw[t * K + k]});
+        }
+    std::vector<int16_t> xq(N * H);
+    float xs = 0.0f;
+    check(hipMemcpy(xq.data(), x.field_data<int16_t>(1, here()), N * H * sizeof(int16_t), hipMemcpyDeviceToHost), "x D2H");
+    check(hipMemcpy(&xs, x.field_data<float>(2, here()), sizeof(float), hipMemcpyDeviceToHost), "xs D2H");
+    std::vector<float> yf(N * H);
+    std::exception_ptr err;
+    std::thread fpga_thread([&] {
+        try {
+            fpga_->run(b, xq.data(), xs, N, fp_pairs, yf.data());
+        } catch (...) {
+            err = std::current_exception();
+        }
+    });
+    try {
+        run_grouped_(b, sel, x, y);  // the other experts
+    } catch (...) {
+        fpga_thread.join();
+        skip_slot_.clear();
+        throw;
+    }
+    fpga_thread.join();
+    skip_slot_.clear();
+    if (err) std::rethrow_exception(err);
+    auto* d_yf = static_cast<float*>(scratch(12, N * H * sizeof(float)));
+    check(hipMemcpy(d_yf, yf.data(), N * H * sizeof(float), hipMemcpyHostToDevice), "FPGA rows H2D");
+    add_into<<<grid(N * H), 256>>>(y.data(here()), d_yf, N * H);
+    check(hipGetLastError(), "split expert ffn");
+}
+#else
+void ExpertFFN::run_split_(const ExpertBank&, const ExpertSel&, const TokenBatch&, MoEOutput&) {
+    throw NotImplementedError("moe: ffn=split needs a build with TAPA=1");
+}
+#endif
 
 void ExpertFFN::run_pairs_(const ExpertBank& b, const ExpertSel& sel, const TokenBatch& x, MoEOutput& y) {
     const size_t H = b.hidden(), I = b.inter(), N = x.tokens(), K = sel.dim(1), E = b.experts(), R = b.resident();

@@ -428,7 +428,17 @@ void register_pipeline() {
         auto score = std::make_shared<RouterScoring>();
         auto topk = std::make_shared<GroupedTopK>(d.k, d.groups, static_cast<float>(p.get("route_scale", 2.5)));
         // ffn = "pairs" (weights read per (token, expert) pair) | "grouped" (per expert and call)
-        auto ffn = std::make_shared<ExpertFFN>(p.gets("ffn", "pairs") == "grouped");
+        // | "split" (grouped, with the experts the U55C finishes sooner on it: FpgaGroupedFFN)
+        const std::string fm = p.gets("ffn", "pairs");
+        if (fm != "pairs" && fm != "grouped" && fm != "split") throw FormatError("moe: unknown ffn '" + fm + "'");
+        auto ffn = std::make_shared<ExpertFFN>(fm != "pairs");
+        if (fm == "split") {
+#if defined(HETEROLLM_WITH_TAPA) && defined(HETEROLLM_WITH_HIP)
+            ffn->set_fpga(std::make_shared<FpgaGroupedFFN>());
+#else
+            throw NotImplementedError("moe: ffn=split needs a build with HIP=1 TAPA=1");
+#endif
+        }
         // indexer = "separate" | "fused" (router + top-k) | "fpga_router" (router + top-k on the
         // U55C, FFNs on the GPU) | "fpga" (router + top-k + FFNs on the U55C)
         const std::string indexer = p.gets("indexer", "separate");
