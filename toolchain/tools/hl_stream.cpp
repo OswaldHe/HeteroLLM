@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -173,7 +174,8 @@ int main(int argc, char** argv) {
             ts.clear();
         }
         rt::StreamPolicy model;
-        for (size_t n = 1; n <= N; n *= 2) {
+        // sizes 1, 2, 4, ... doubling, the last point at N (also when N is not a power of 2)
+        for (size_t n = 1; n <= N; n = n < N ? std::min(n * 2, N) : N + 1) {
             std::vector<size_t> q(n);
             std::iota(q.begin(), q.end(), 0);
             std::vector<double> df, back, dense;
@@ -194,8 +196,6 @@ int main(int argc, char** argv) {
             model.front_dense.points.emplace_back(nd, std::max(1.0, median(dense) - median(back)));
             std::fprintf(stderr, "model n=%zu: front df %.1f us, back %.1f us, front+back dense %.1f us\n", n, median(df),
                          median(back), median(dense));
-            if (n == N) break;
-            if (n * 2 > N) n = N / 2;  // the last point at N
         }
         ts.clear();
 
@@ -277,7 +277,10 @@ int main(int argc, char** argv) {
                     if (r == 0) {  // outputs and selections against the full dense batch
                         const auto y = ts.outputs();
                         const auto ids = ts.expert_ids();
-                        for (size_t i = 0; i < y.size(); ++i) err = std::max(err, static_cast<double>(std::fabs(y[i] - ref_y[i])));
+                        for (size_t i = 0; i < y.size(); ++i) {  // a non-finite output fails the check
+                            const double d = std::fabs(static_cast<double>(y[i]) - static_cast<double>(ref_y[i]));
+                            err = std::isfinite(d) ? std::max(err, d) : std::numeric_limits<double>::infinity();
+                        }
                         err /= std::max(ref_max, 1e-30f);
                         size_t same = 0;
                         for (size_t i = 0; i < ids.size(); ++i) same += ids[i] == ref_ids[i];
