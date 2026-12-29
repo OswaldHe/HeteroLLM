@@ -167,6 +167,17 @@ HETEROLLM_XRT_DEVICE=<n> ./build-hip-tapa/hl_stream --tokens 128 --resident 32 \
 `--arrival` takes a burst (every token at once) or a Poisson stream with the
 given mean gap in µs. `HETEROLLM_XRT_DEVICE` is the U55C's XRT device index.
 
+With `--ffn-bitstream` instead of `--bitstream`, the U55C runs the grouped
+expert FFN kernel instead of the router (the board holds one bitstream at a
+time), and the router stays on the GPU. `+split` then runs each group's
+expert FFNs split between the GPU and the U55C (it implies `+grouped`):
+
+```bash
+HETEROLLM_XRT_DEVICE=<n> ./build-hip-tapa/hl_stream --tokens 512 --resident 32 \
+    --ffn-bitstream $PWD/../kernels/moe/moe_gffn.xclbin --arrival burst,poisson:50 \
+    --policies dense_only,dense_only+grouped,dense_only+split --out moe_split_stream.json
+```
+
 ## FPGA Kernels and Bitstreams
 
 Each kernel is a fused ComputeRel+Retrieval stage, except MoE's router +
@@ -192,6 +203,7 @@ under `kernels/`.
 | `engram`, `variant="deepseek"` | `engram_fpga_top`: n-gram hash + table gather + int16 KV projection | `deepseek_engram/engram.xclbin` (`rapidstream_flow.sbatch`, `KERNEL=engram`) | 226 MHz | `ENGRAM` |
 | `moe`, `indexer="fpga_router"` | `moe_router_top`: int16 router scores over 16 key channels + grouped top-8 (expert FFNs on the GPU) | `moe/moe_router.xclbin` | 231 MHz | `MOE_ROUTER` |
 | `moe` | `moe_fpga_top`: router + top-k + expert FFNs (fused 3 stages) | `moe/moe_v1.xclbin` | 300 MHz | `MOE` |
+| `moe`, `ffn="split"` (default `indexer`: the router on the GPU) | `moe_gffn_top`: grouped int16 expert FFNs, 16 lanes, each pass reads one expert's weights once for up to 4 tokens | `moe/moe_gffn.xclbin` | 193 MHz | `MOE_GFFN` |
 
 "Manual" rows are the manual GPU-FPGA deployments the paper compares against.
 On the board, the manual BM25 and Seer top-k kernels match their definitions
@@ -240,8 +252,8 @@ each, fitted to the board's end-to-end forward times. The
 | | 1024 | 15453 µs | 7784 µs | 1.99x | 5.36x |
 | MoE (router + top-k on the FPGA) | 1 token | 482 µs | 254 µs | 1.90x | 2.28x |
 | | 16 | 2117 µs | 1878 µs | 1.13x | 1.21x |
-| | 128 | 15622 µs | 15622 µs (GPU-only) | 1.00x | 1.00x |
-| | 512 | 60312 µs | 60312 µs (GPU-only) | 1.00x | 1.00x |
+| MoE (expert FFNs split between the GPU and the FPGA) | 128 tokens | 15950 µs | 6935 µs | 2.30x | 2.69x |
+| | 512 | 61252 µs | 16425 µs | 3.73x | 4.26x |
 
 - **DSA and LServe:** the FPGA stage is the int8 indexer (`precision="int8"`)
   and returns exactly the ids of the int8 definition. The GPU-only baseline
@@ -260,10 +272,18 @@ each, fitted to the board's end-to-end forward times. The
 - **MoE:** the router table (256 experts x 7168) is prepared once and stays
   in FPGA HBM. Per step, the FPGA scores the tokens' int16 hidden states and
   returns the 8 selected experts and their weights. The GPU runs the expert
-  FFNs. From 128 tokens the GPU's router is faster and the FFNs dominate the
-  step, so the explorer keeps everything on the GPU. The kernel that also
-  runs the expert FFNs streams each selected expert's weights (88 MB) per
-  token, so it is slower than the GPU at every size.
+  FFNs. From 128 tokens the expert FFNs dominate the step, and HeteroLLM
+  splits them between the two boards instead (`ffn="split"`, the router on
+  the GPU). Both run grouped FFNs: each reads an expert's weights (88 MB)
+  once for all the tokens that selected it, where the recorded GPU FFN reads
+  them once per (token, expert) pair. The FPGA takes the experts that save
+  the GPU the most time per pass of 4 tokens, as long as that shortens the
+  slower side, and only its tokens' hidden states move. Each call corrects
+  both sides' cost models by their measured times. With the GPU-only
+  baseline also running the grouped FFN (`tools/report.py` prints this
+  ablation), the split is 1.16x / 1.10x faster at 128 / 512 tokens. The
+  kernel that runs router, top-k and FFNs on the FPGA streams each selected
+  expert's weights per token, so it is slower than the GPU at every size.
 
 ### MoE With Tokens Arriving Over Time
 
@@ -301,6 +321,31 @@ grouped FFN (`tools/report.py` prints this ablation):
   arrive, and the GPU starts each group sooner.
 - For a burst, one GPU batch of every token shares experts most and is
   10–11% faster.
+
+The next rows run the U55C's grouped expert FFN kernel instead of the router
+(`hl_stream --ffn-bitstream`, `dense_only+split`). As in GPU-only, the GPU
+batches the tokens that have arrived and routes them. Each batch's expert
+FFNs are then split between the GPU and the FPGA as in the decode step
+above. GPU-only is measured again in the same run. Cells give makespan /
+mean latency, the median of 5 runs.
+
+| Tokens | Arrival | GPU-only | HeteroLLM | Makespan speedup | Mean latency reduction |
+| --- | --- | --- | --- | --- | --- |
+| 128 | burst | 15.8 / 15.8 ms | 6.8 / 6.8 ms | 2.32x | 2.32x |
+| | Poisson, 50 µs gap | 17.3 / 9.3 ms | 10.2 / 3.9 ms | 1.69x | 2.36x |
+| | Poisson, 100 µs | 18.7 / 6.1 ms | 14.2 / 2.4 ms | 1.32x | 2.53x |
+| | Poisson, 150 µs | 20.6 / 3.0 ms | 19.4 / 1.7 ms | 1.06x | 1.76x |
+| 512 | burst | 60.5 / 60.5 ms | 15.7 / 15.7 ms | 3.87x | 3.87x |
+| | Poisson, 50 µs | 63.1 / 33.4 ms | 30.5 / 6.2 ms | 2.07x | 5.36x |
+| | Poisson, 100 µs | 65.8 / 14.5 ms | 52.3 / 2.4 ms | 1.26x | 5.97x |
+| | Poisson, 150 µs | 78.2 / 3.4 ms | 76.7 / 1.7 ms | 1.02x | 1.99x |
+
+Against GPU-only with the grouped FFN (the ablation in `tools/report.py`),
+the split is 1.21x / 1.16x faster for a burst of 128 / 512 tokens, and cuts
+the mean latency 1.12x / 1.61x with tokens arriving 50 µs apart. At light
+load (150 µs apart) the groups are small and the makespan is set by the
+arrivals; the split's mean latency is then 5–7% higher than the GPU's
+grouped FFN alone.
 
 Tokens of one request tend to pick the same experts. `hl_stream --requests 32
 --locality 0.7` gives each request a topic that its tokens' hidden states
