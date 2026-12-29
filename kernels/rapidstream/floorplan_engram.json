@@ -4,14 +4,24 @@
   "dse_range_max": 0.9,
   "partition_strategy": "flat",
   "cell_pre_assignments": {
-    "kv_projection_0": "SLOT_X0Y1:SLOT_X0Y1",
-    "kv_projection_1": "SLOT_X0Y1:SLOT_X0Y1",
+    "kv_projection_0": "SLOT_X1Y2:SLOT_X1Y2",
+    "kv_projection_1": "SLOT_X0Y2:SLOT_X0Y2",
     "kv_projection_2": "SLOT_X0Y2:SLOT_X0Y2",
-    "kv_projection_3": "SLOT_X0Y2:SLOT_X0Y2",
-    "kv_projection_4": "SLOT_X1Y2:SLOT_X1Y2",
-    "kv_projection_5": "SLOT_X1Y2:SLOT_X1Y2",
-    "kv_projection_6": "SLOT_X1Y1:SLOT_X1Y1",
-    "kv_projection_7": "SLOT_X1Y1:SLOT_X1Y1"
+    "kv_projection_3": "SLOT_X0Y1:SLOT_X0Y1",
+    "kv_projection_4": "SLOT_X1Y1:SLOT_X1Y1",
+    "kv_projection_5": "SLOT_X0Y1:SLOT_X0Y1",
+    "kv_projection_6": "SLOT_X0Y0:SLOT_X0Y0",
+    "kv_projection_7": "SLOT_X1Y0:SLOT_X1Y0",
+    "seed_chain_zero_0": "SLOT_X1Y2:SLOT_X1Y2",
+    "acc_to_float_0": "SLOT_X1Y0:SLOT_X1Y0",
+    "read_head_embed_0": "SLOT_X0Y0:SLOT_X0Y0",
+    "read_head_embed_1": "SLOT_X0Y0:SLOT_X0Y0",
+    "read_head_embed_2": "SLOT_X0Y0:SLOT_X0Y0",
+    "read_head_embed_3": "SLOT_X0Y0:SLOT_X0Y0",
+    "read_head_embed_4": "SLOT_X1Y0:SLOT_X1Y0",
+    "read_head_embed_5": "SLOT_X1Y0:SLOT_X1Y0",
+    "read_head_embed_6": "SLOT_X1Y0:SLOT_X1Y0",
+    "read_head_embed_7": "SLOT_X1Y0:SLOT_X1Y0"
   },
   "port_pre_assignments": {
     ".*": "SLOT_X0Y0:SLOT_X1Y0"

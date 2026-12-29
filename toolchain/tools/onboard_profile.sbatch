@@ -20,6 +20,8 @@ BM25_PRE_XCLBIN=$ROOT/kernels/bm25/bm25_pre_top.xclbin
 # lserve_bound_top, seer_threshold_top, seer_*_hl, dsa_hl, hmt and engram come from tools/fpga_flow.sbatch.
 ENGRAM_XCLBIN=$ROOT/kernels/deepseek_engram/engram.xclbin
 MOE_XCLBIN=$ROOT/kernels/moe/moe_v1.xclbin
+MOE_ROUTER_XCLBIN=$ROOT/kernels/moe/moe_router.xclbin
+MOE_GFFN_XCLBIN=$ROOT/kernels/moe/moe_gffn.xclbin
 declare -A BITS=(
   [HETEROLLM_LSERVE_LONG_BITSTREAM]=$ROOT/kernels/lserve/indexer_lserve_long_v2.xclbin
   [HETEROLLM_LSERVE_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound_top.xclbin
@@ -33,8 +35,10 @@ declare -A BITS=(
   [HETEROLLM_DSA_HL8_BITSTREAM]=$ROOT/kernels/dsa_indexer/dsa_hl8.xclbin
   [HETEROLLM_LSERVE8_BITSTREAM]=$ROOT/kernels/lserve/lserve_bound8.xclbin
   [HETEROLLM_MOE_BITSTREAM]=$MOE_XCLBIN
+  [HETEROLLM_MOE_ROUTER_BITSTREAM]=$MOE_ROUTER_XCLBIN
+  [HETEROLLM_MOE_GFFN_BITSTREAM]=$MOE_GFFN_XCLBIN
 )
-OUT=$ROOT/toolchain/python/heterollm/profiles/measured
+OUT=${OUT:-$ROOT/toolchain/python/heterollm/profiles/measured}  # OUT=<dir>: write the profiles elsewhere
 set -x
 hostname; date
 /opt/public/util/xrt_device_info 2>/dev/null || xbutil examine 2>/dev/null | head -30
@@ -74,7 +78,7 @@ for V in "${!BITS[@]}"; do
 done
 # One group at a time with a timeout: a bitstream that does not match its kernel can hang the board.
 TCS=("hw: HIP*" "hw: native HIP*" "hw: the U55C 64-head*" "hw: the U55C int8*" "hw: the U55C indexer*" "hw: U55C BM25*" "hw: the U55C LServe*" "hw: the U55C SeerAttention*" "hw: U55C SeerAttention HeteroLLM*" \
-     "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*")
+     "hw: the U55C HMT*" "hw: the U55C DeepSeek Engram*" "hw: the U55C MoE*" "hw: the U55C grouped expert FFN*" "hw: the expert-split*")
 [ -n "$TESTS" ] && IFS=';' read -ra TCS <<< "$TESTS"  # TESTS="pattern;pattern": only those groups
 for TC in "${TCS[@]}"; do
   echo "=== $TC"
@@ -87,7 +91,7 @@ fi
 #    --check: every sweep point of the GPU-FPGA plan is compared with the functional definitions
 #    run on the host (retrieved ids, outputs); a mismatch prints CHECK FAILED.
 FUSED="map:prepare_mem=dense,compute_rel+retrieval=df,apply_mem=dense"
-e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
+e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]; IDX=<indexer> (default fpga) for the FPGA plan
   local name=$1 pipe=$2 par=$3 sw=$4 xb=$5 plan=${6:-$FUSED}
   if [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]]; then return; fi
   echo "=== $name ($(date))"
@@ -96,7 +100,7 @@ e2e() {  # name pipeline params sweep xclbin [fpga plan] [extra args]
         --energy 5 --memory-repeat 1 --out $OUT/$name.mi210_u55c.json "${@:7}" || echo "FAILED: $name GPU"
   fi
   [ -f "$xb" ] || { echo "SKIP $name FPGA: no $xb"; return; }
-  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=fpga" --devices dense=hip,df=tapa,bitstream=$xb \
+  $PY tools/profile_pipeline.py --pipeline $pipe --param "$par,indexer=${IDX:-fpga}" --devices dense=hip,df=tapa,bitstream=$xb \
       --plans "$plan" --sweep "$sw" --energy 5 --memory-repeat 1 --check --out $OUT/$name.mi210_u55c.json "${@:7}" \
       || echo "FAILED: $name FPGA"
 }
@@ -124,8 +128,24 @@ e2e bm25_rag       bm25_rag top_k=16 num_docs=100000,1000000,4000000 $BM25_PRE_X
 e2e bm25_manual    bm25_rag top_k=16,variant=manual num_docs=100000,1000000,4000000 $BM25_MANUAL_XCLBIN
 e2e bm25_rerank    bm25_rerank top_k=32,rerank_keep=4 num_docs=100000,1000000 $BM25_PRE_XCLBIN
 e2e hmt            hmt d_model=4096,d_key=128,segment_len=512 num_memories=1024,8192,65536 $K/hmt/hmt.xclbin
-e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN
-e2e moe            moe resident=8,route_to_resident=1 tokens=1,16,128 $MOE_XCLBIN \
+# Engram: 2 s of warm-up (after the host check of 1024 tokens, the next ~0.4 s of FPGA calls take
+# twice as long: the default 0.25 s fits 10 of them, and they reach the timed median)
+e2e engram         engram variant=deepseek tokens=16,128,1024 $ENGRAM_XCLBIN "" --warmup-seconds 2
+# MoE: router + top-k on the FPGA, expert FFNs on the GPU (report.py's 32 resident experts)
+IDX=fpga_router e2e moe moe resident=32 tokens=1,16,128,512 $MOE_ROUTER_XCLBIN
+# router + top-k + expert FFNs on the FPGA (8 resident experts, tokens routed to them)
+e2e moe_ffn        moe resident=8,route_to_resident=1 tokens=1,16,128 $MOE_XCLBIN \
                    "map:prepare_mem=dense,compute_rel+retrieval+apply_mem=df"
+# Many tokens a step: the expert FFNs split between the GPU's grouped kernel and the U55C's
+# (ffn=split, moe_gffn.xclbin), and the GPU's grouped kernel alone (ffn=grouped, an ablation);
+# report.py's split table ($OUT/moe_split / moe_grouped.mi210_u55c.json)
+if [ -z "$ONLY" ] || [[ " $ONLY " == *" moe_split "* ]]; then
+  for F in split grouped; do
+    echo "=== moe_$F ($(date))"
+    $PY tools/profile_pipeline.py --pipeline moe --param resident=32,ffn=$F --devices dense=hip,df=tapa,bitstream=$MOE_GFFN_XCLBIN \
+        --plans dense --sweep tokens=16,128,512 --energy 5 --memory-repeat 1 --check --out $OUT/moe_$F.mi210_u55c.json \
+        || echo "FAILED: moe_$F"
+  done
+fi
 date
 git -C "$ROOT" worktree remove --force "$WT"

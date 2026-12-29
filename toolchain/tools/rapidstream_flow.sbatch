@@ -27,8 +27,18 @@ case "$KERNEL" in
   lserve) XO=lserve/lserve_bound_top.xo; CFG=lserve/lserve_bound_link.cfg;  OUT=lserve/lserve_bound_top.xclbin ;;
   lserve8) XO=lserve/lserve_bound8.xo;  CFG=lserve/lserve_bound8_link.cfg;  OUT=lserve/lserve_bound8.xclbin ;;
   bm25)   XO=bm25/bm25_pre_top.xo;      CFG=bm25/bm25_pre_link.cfg;          OUT=bm25/bm25_pre_top.xclbin ;;
+  moe)    XO=moe/moe.xo;                CFG=moe/moe_link.cfg;                OUT=moe/moe.xclbin ;;
+  moe-router) XO=moe/moe_router.xo;     CFG=moe/moe_router_link.cfg;         OUT=moe/moe_router.xclbin ;;
+  moe-gffn)   XO=moe/moe_gffn.xo;       CFG=moe/moe_gffn_link.cfg;           OUT=moe/moe_gffn.xclbin ;;
+  # manual-deployment kernels (.xo: make hls-xo-<name>), as originally linked
+  dsa-manual)    XO=dsa_indexer/dsa.xo;         CFG=dsa_indexer/indexer_link.cfg;            OUT=dsa_indexer/indexer_kernel.xclbin ;;
+  seer-topk-manual) XO=seerattention/seer-topk.xo; CFG=seerattention/seer_token_budget_link.cfg; OUT=seerattention/indexer_seer_token_budget.xclbin ;;
+  lserve-long)   XO=lserve/lserve-long.xo;      CFG=lserve/lserve_long_link.cfg;             OUT=lserve/indexer_lserve_long_v2.xclbin ;;
+  bm25-manual)   XO=bm25/bm25-manual.xo;        CFG=bm25/bm25_manual_link.cfg;               OUT=bm25/indexer_bm25.xclbin ;;
   *) echo "unknown KERNEL=$KERNEL"; exit 1 ;;
 esac
+# RS_JOBS: tapaopt's parallel jobs (default 8; each area synthesis is a Vivado). PLACE_DIRECTIVE: Vivado
+# placement directive (default Explore; e.g. AltSpreadLogic_high for a congested design).
 # OUT_SUFFIX: name the bitstream next to the current one (e.g. .rsfix), not over it.
 [ -n "$OUT_SUFFIX" ] && OUT=${OUT%.xclbin}$OUT_SUFFIX.xclbin
 # HLS=1: regenerate the .xo first, even if it is newer than its sources (e.g. another HLS release).
@@ -42,12 +52,16 @@ W=$R/work.$KERNEL.${SLURM_JOB_ID:-0}  # per job: runs of one kernel do not colli
 rm -rf "$W" && mkdir -p "$W"
 awk '/^\[vivado\]/{skip=1} /^\[connectivity\]/{skip=0} !skip && !/^nk=/ && !/^kernel_frequency/' "$ROOT/kernels/$CFG" > "$W/link.ini"
 cp "$ROOT/kernels/$XO" "$W/kernel.xo"
+# READONLY_MMAP=1: turn off the async_mmap channels a task never uses (tools/xo_readonly_mmap.py),
+# so their FIFOs are not floorplanned dies away from the adapter. Off by default: it did not make
+# Engram, LServe-long or the manual BM25 kernel routable (BM25 routed without it, not with it).
+[ -z "$READONLY_MMAP" ] || python3 "$ROOT/toolchain/tools/xo_readonly_mmap.py" "$W/kernel.xo"
 FP=${FLOORPLAN:-$R/floorplan_$KERNEL.json}  # per-kernel cell pre-assignments (FLOORPLAN=<file> overrides)
 [ -f "$FP" ] || FP=$R/floorplan_config.json
 cd "$W"
 set -x
 date
-rapidstream-tapaopt -j 8 --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
+rapidstream-tapaopt -j ${RS_JOBS:-8} --work-dir "$W/build" --tapa-xo-path "$W/kernel.xo" \
   --device-config "$R/u55c_device.json" --floorplan-config "$FP" \
   --pipeline-config "$R/pipeline_config.json" --implementation-config "$R/impl_config.json" \
   --connectivity-ini "$W/link.ini"
@@ -74,7 +88,7 @@ v++ --link --kernel \${TOP} --platform \${PLATFORM} --target hw --report_level 2
   --temp_dir "\${OUTPUT_DIR}/\${TOP}_\${PLATFORM}.temp" --optimize 3 --connectivity.nk \${TOP}:1:\${TOP} --save-temps \\
   "$S/updated.xo" --vivado.synth.jobs 8 --vivado.prop=run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1 \\
   --vivado.prop=run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore \\
-  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore \\
+  --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=${PLACE_DIRECTIVE:-Explore} \\
   --vivado.prop=run.impl_1.STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE=Explore \\
   --vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$S/xdc/floorplan.xdc \\
   --config "$W/link.ini" --remote_ip_cache /var/tmp/\$USER/remote_ip_cache \\

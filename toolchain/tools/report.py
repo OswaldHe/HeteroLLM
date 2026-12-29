@@ -14,6 +14,7 @@ projection).
       python tools/report.py [--allow-modeled] [--only dsa,moe] [--out results.md]
 """
 import argparse
+import dataclasses
 import math
 import json
 import os
@@ -23,7 +24,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "python"))
 from heterollm.explorer import Explorer, Graph, ProfileDB  # noqa: E402
 from heterollm.explorer.counts import CountModel  # noqa: E402
-from heterollm.explorer.hardware import load_system  # noqa: E402
+from heterollm.explorer.hardware import Interconnect, Link, load_system  # noqa: E402
 from heterollm.explorer.model import CostModel  # noqa: E402
 
 MEASURED = os.path.join(HERE, "python", "heterollm", "profiles", "measured")
@@ -64,7 +65,8 @@ WORKLOADS = {
     "hmt": ("hmt", "d_model=4096,d_key=128,segment_len=512,indexer=fused", "num_memories", [1024, 8192, 65536],
             [256, 512, 1024], "decode", _files("hmt")),  # the memory bank grows by one memory per segment
     "engram": ("engram", "variant=deepseek,indexer=fused", "tokens", [16, 128, 1024], [4, 8, 16], "decode", _files("engram")),
-    "moe": ("moe", "resident=32", "tokens", [1, 16, 128, 512], [1, 2, 4], "all", _files("moe")),
+    # router + grouped top-k on the FPGA (kernels/moe/moe_router.h), expert FFNs on the GPU
+    "moe": ("moe", "resident=32,indexer=fused", "tokens", [1, 16, 128, 512], [1, 2, 4], "decode", _files("moe")),
 }
 
 
@@ -80,7 +82,7 @@ def manual_estimate(graph, system, counts, files, scope, env):
     profiles = load_profiles(files)
     if not any(loc == "df" for (_, loc) in profiles.data):
         return None
-    ex = Explorer(graph, system, counts, profiles, scope=scope)
+    ex = Explorer(graph, staged(system, profiles), counts, profiles, scope=scope)
     cm = ex.cost_model(env)
     best = None
     for plan in graph.enumerate_plans():
@@ -104,6 +106,7 @@ BROKEN_ON_BOARD = {
 
 def load_profiles(files):
     db = ProfileDB()
+    db.board_df = False  # FPGA points measured on the board (their DMA to host memory included)
     for f in files:
         path = os.path.join(MEASURED, f)
         if not os.path.exists(path):
@@ -125,6 +128,7 @@ def load_profiles(files):
                 if loc == "df" and any(all(env.get(k) == v for k, v in e.items()) for e in failed):
                     continue
                 db.add(stage, loc, env, sec)
+                db.board_df |= board and loc == "df"
         db.power.extend(part.power)
     for sysname in ("mi210_u55c", "mi210"):  # settled idle power (tools/measure_idle.py), board run first
         path = os.path.join(MEASURED, f"idle.{sysname}.json")
@@ -133,6 +137,33 @@ def load_profiles(files):
                 idle = json.load(fh)["idle_w"]
             db.set_idle({**idle, **getattr(db, "idle_w", {})})
     return db
+
+
+def p2p_direct():
+    """Whether the board moved GPU<->FPGA data peer to peer (tests/hw/test_p2p_hw.cpp's profile)."""
+    path = os.path.join(MEASURED, "p2p.mi210_u55c.json")
+    if not os.path.exists(path):
+        return True
+    with open(path) as fh:
+        return all(r.get("direct", True) for r in json.load(fh))
+
+
+# GPU<->host copy in a plan whose FPGA stages were measured on the board without P2P: 25 GB/s
+# and 5 us per transfer, fitted to the board's end-to-end forward times of the GPU-FPGA plans
+# (stage sums plus transfers: Engram's 2.6 / 21 MB projections, the small queries and ids).
+STAGED_LINK = Link.constant(25e9, 5e-6)
+
+
+def staged(system, profiles):
+    """With P2P disabled in the board's shell, an FPGA stage measured on the board moves its own
+    inputs and outputs between FPGA HBM and host memory by DMA, inside its measured time, so the
+    GPU<->FPGA transfer left in the plan is a copy between host memory and the GPU (Engram's
+    1024-token projections, 20 MB: about 0.85 ms on the board, against 4.3 ms on the P2P link)."""
+    if p2p_direct() or not profiles.board_df:
+        return system
+    ic = system.interconnect
+    links = {**ic.links, ("dense", "df"): STAGED_LINK, ("df", "dense"): STAGED_LINK}
+    return dataclasses.replace(system, interconnect=Interconnect(ic.name + "+host_staged", links, ic.source))
 
 
 def mapping(plan, graph):
@@ -160,6 +191,134 @@ def best_variants(results):
         if key not in best or r[2] > best[key][2]:
             best[key] = (base,) + tuple(r[1:])
     return list(best.values())
+
+
+def stream_table(name="moe"):
+    """Token-stream runs on the board (tools/hl_stream: tokens of independent requests arriving
+    over time). GPU-only continuous batching with the recorded expert FFN, against HeteroLLM's
+    dynamic policy (FPGA router concurrent with the GPU FFNs) with the recorded FFN and with the
+    expert-grouped FFN; GPU-only with the grouped FFN is an ablation."""
+    path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as fh:
+        runs = json.load(fh)["runs"]
+    cols = [("dense_only", "GPU-only"), ("dynamic", "dynamic"), ("dynamic+grouped+cap64", "dynamic + grouped FFN"),
+            ("dense_only+grouped", "GPU-only + grouped FFN (ablation)")]
+    out = ["", f"{name} token stream (board): makespan / mean token latency",
+           "| tokens | arrival | " + " | ".join(c for _, c in cols) + " | speedup (grouped) | latency reduction (grouped) | checked |",
+           "| --- | --- | " + " | ".join("---" for _ in cols) + " | --- | --- | --- |"]
+    for run in runs:
+        for sc in run["scenarios"]:
+            r = {x["policy"]: x for x in sc["results"]}
+            if "dense_only" not in r:
+                continue
+            fmt = lambda x: f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms" if x else "-"
+            g, d = r["dense_only"], r.get("dynamic+grouped+cap64") or r.get("dynamic")
+            ok = all(x.get("ok") for x in sc["results"])
+            out.append(f"| {run['tokens']} | {sc['arrival']} | " + " | ".join(fmt(r.get(k)) for k, _ in cols) +
+                       f" | {g['makespan_us'] / d['makespan_us']:.2f}x | {g['mean_latency_us'] / d['mean_latency_us']:.2f}x | "
+                       f"{'ok' if ok else 'FAILED'} |")
+    return out
+
+
+def reuse_table(name="moe_locality"):
+    """Token-stream runs with request locality (hl_stream --requests / --locality): the dynamic
+    policy with the grouped FFN in routing order and with expert-aware groups (reuse: the oldest
+    token with the tokens sharing its experts, then the experts most tokens share; tokens whose
+    experts the group loads anyway ride along), with the expert weight reads of their FFN calls."""
+    path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as fh:
+        runs = json.load(fh)["runs"]
+    cols = [("dense_only", "GPU-only"), ("dense_only+grouped", "GPU-only + grouped FFN"),
+            ("dynamic+grouped+cap64", "dynamic + grouped FFN"), ("dynamic+grouped+reuse+cap64", "+ expert-aware groups")]
+    out = ["", f"{name} token stream (board, {runs[0].get('requests', '?')} requests, locality {runs[0].get('locality', '?')}): "
+           "makespan / mean token latency (expert weight reads)",
+           "| tokens | arrival | " + " | ".join(c for _, c in cols) + " | checked |",
+           "| --- | --- | " + " | ".join("---" for _ in cols) + " | --- |"]
+    for run in runs:
+        for sc in run["scenarios"]:
+            r = {x["policy"]: x for x in sc["results"]}
+            fmt = lambda x: (f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms"
+                             + (f" ({x['expert_reads']})" if x.get("back_ffn") == "grouped" else "")) if x else "-"
+            ok = all(x.get("ok") for x in sc["results"])
+            out.append(f"| {run['tokens']} | {sc['arrival']} | " + " | ".join(fmt(r.get(k)) for k, _ in cols) +
+                       f" | {'ok' if ok else 'FAILED'} |")
+    return out
+
+
+def split_stream_table(name="moe_split"):
+    """Token-stream runs with the U55C's grouped expert FFN (hl_stream --ffn-bitstream; the router on
+    the GPU): GPU-only continuous batching with the recorded expert FFN, against each group's FFNs
+    split between the GPU's grouped kernel and the U55C's; GPU-only with the grouped FFN is an ablation."""
+    path = os.path.join(MEASURED, f"{name}_stream.mi210_u55c.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as fh:
+        runs = json.load(fh)["runs"]
+    cols = [("dense_only", "GPU-only"), ("dense_only+grouped", "GPU-only + grouped FFN (ablation)"),
+            ("dense_only+split", "HeteroLLM: grouped FFN + U55C share")]
+    out = ["", f"{name} token stream (board): makespan / mean token latency",
+           "| tokens | arrival | " + " | ".join(c for _, c in cols) + " | speedup | latency reduction | vs grouped | checked |",
+           "| --- | --- | " + " | ".join("---" for _ in cols) + " | --- | --- | --- | --- |"]
+    for run in runs:
+        for sc in run["scenarios"]:
+            r = {x["policy"]: x for x in sc["results"]}
+            if not all(k in r for k, _ in cols):
+                continue
+            fmt = lambda x: f"{x['makespan_us'] / 1e3:.2f} / {x['mean_latency_us'] / 1e3:.2f} ms"
+            g, q, h = r["dense_only"], r["dense_only+grouped"], r["dense_only+split"]
+            ok = all(x.get("ok") for x in sc["results"])
+            out.append(f"| {run['tokens']} | {sc['arrival']} | " + " | ".join(fmt(r[k]) for k, _ in cols) +
+                       f" | {g['makespan_us'] / h['makespan_us']:.2f}x | {g['mean_latency_us'] / h['mean_latency_us']:.2f}x | "
+                       f"{q['makespan_us'] / h['makespan_us']:.2f}x / {q['mean_latency_us'] / h['mean_latency_us']:.2f}x | "
+                       f"{'ok' if ok else 'FAILED'} |")
+    return out
+
+
+def split_table(name="moe"):
+    """One decode step of many tokens on the board (32 resident experts, router on the GPU): GPU-only
+    with the recorded expert FFN, against HeteroLLM's expert-split FFN (the GPU's grouped kernel for
+    most experts and the U55C's grouped kernel, kernels/moe/moe_gffn.h, for the rest, concurrently);
+    GPU-only with the grouped FFN is an ablation. Times are back-to-back forward() calls; energy is
+    both boards' measured power over them (the GPU-only baseline adds the FPGA's idle power)."""
+    paths = {k: os.path.join(MEASURED, f"{name}{k}.mi210_u55c.json") for k in ("_split", "_grouped")}
+    base = os.path.join(MEASURED, f"{name}.mi210.json")
+    if not all(os.path.exists(p) for p in list(paths.values()) + [base]):
+        return []
+    idle_df = 0.0
+    idle = os.path.join(MEASURED, "idle.mi210_u55c.json")
+    if os.path.exists(idle):
+        with open(idle) as fh:
+            idle_df = json.load(fh)["idle_w"].get("df", 0.0)
+
+    def runs(path, extra_idle=0.0):
+        with open(path) as fh:
+            raw = json.load(fh)
+        ok = {json.dumps(c["env"], sort_keys=True): c.get("ok", True) for c in raw.get("checks", [])}
+        out = {}
+        for r in raw["energy"]:
+            if any(loc != "dense" for loc in r["stages"].values()):
+                continue
+            e = sum(r["energy_j"].values()) + extra_idle * r["forward_s"]
+            out[r["env"]["tokens"]] = (r["forward_s"], e, ok.get(json.dumps(r["env"], sort_keys=True), True))
+        return out
+
+    gpu, split, grouped = runs(base, idle_df), runs(paths["_split"]), runs(paths["_grouped"])
+    out = ["", f"{name} decode step with the expert-split FFN (board, 32 resident experts): latency / energy",
+           "| tokens | GPU-only | GPU-only + grouped FFN (ablation) | HeteroLLM: grouped FFN + U55C share | speedup | "
+           "vs grouped | energy reduction | checked |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for tok in sorted(split):
+        if tok not in gpu or tok not in grouped:
+            continue
+        (tg, eg), (tq, eq), (ts, es) = gpu[tok][:2], grouped[tok][:2], split[tok][:2]
+        fmt = lambda t, e: f"{t * 1e3:.2f} ms / {e * 1e3:.0f} mJ"
+        out.append(f"| {tok} | {fmt(tg, eg)} | {fmt(tq, eq)} | {fmt(ts, es)} | {tg / ts:.2f}x | {tq / ts:.2f}x | "
+                   f"{eg / es:.2f}x | {'ok' if split[tok][2] and grouped[tok][2] else 'FAILED'} |")
+    return out
 
 
 def claims(results):
@@ -211,6 +370,7 @@ def main():
         graph = Graph(counts.template.graph)
         profiles = load_profiles(files)
         system = profiles.calibrate_power(load_system(args.system))
+        system = staged(system, profiles)
         ex = Explorer(graph, system, counts, profiles, scope=scope)
         for size in sizes:
             env = {key: size}
@@ -231,6 +391,10 @@ def main():
             results.append((name, size, gpu.total_s / best.total_s, gpu.energy_j / best.energy_j if best.energy_j else float("nan"),
                             any(loc == "df" for loc in best.plan["stages"].values()), man.total_s / best.total_s if man else None))
     lines += claims(results)
+    if not args.only or "moe" in args.only.split(","):
+        st = split_table("moe") + stream_table("moe") + split_stream_table("moe_split") + reuse_table("moe_locality")
+        print("\n".join(st))
+        lines += st
     text = "\n".join(lines) + "\n"
     if args.out:
         with open(args.out, "w") as f:

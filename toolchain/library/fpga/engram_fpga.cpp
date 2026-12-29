@@ -9,7 +9,8 @@
  * (tapa::vec_t<ap_int<16>, 16> has the layout of int16_t[16]); the projection
  * is split into the kernel's 8 channels (head h and h + 8 per channel) once.
  * The kernel works on groups of TOK_PAR tokens: a window is padded at the end,
- * and the padding outputs are dropped (hashes only look backwards).
+ * and the padding outputs are dropped (hashes only look backwards). On the board the
+ * projection stays in the kernel's URAMs between calls of one stage (load_w = 0).
  */
 #include "kernel_includes.h"
 
@@ -18,6 +19,8 @@ namespace engram_kernel {
 }
 
 #include <array>
+#include <cstdlib>
+#include <string>
 
 #include "../recurrent.h"
 #include "heterollm/runtime/devices.h"
@@ -33,6 +36,19 @@ namespace k = engram_kernel;
 constexpr int kCh = k::KV_WEIGHT_CHANNELS;
 using Vec = k::vec16s_t;
 using FVec = tapa::vec_t<float, 16>;
+
+/// Whose projection weights the kernel's URAMs hold (owner stage, bitstream, kernel object):
+/// they outlive a call while the bitstream stays loaded, so a call with the same owner skips
+/// the weight load (HETEROLLM_ENGRAM_RESIDENT=0: every call loads them).
+struct Resident {
+    const void* owner = nullptr;
+    std::string bitstream;
+    const void* kernel = nullptr;
+};
+Resident& resident() {
+    static Resident r;
+    return r;
+}
 
 class FpgaEngram : public HashGatherProject {
 public:
@@ -76,7 +92,7 @@ protected:
             static_assert(sizeof(FVec) == 16 * sizeof(float), "packed float lines");
             fpga::timed_invoke(k::engram_fpga_top, bit, static_cast<int>(Lp), static_cast<int>(S),
                                static_cast<int>(hash_->pad_id()), hash_->mult(0), hash_->mult(1), hash_->mult(2),
-                               tapa::read_only_mmap<int>(tokens), tapa::read_only_mmaps<Vec, kCh>(tp, tn),
+                               1, tapa::read_only_mmap<int>(tokens), tapa::read_only_mmaps<Vec, kCh>(tp, tn),
                                tapa::read_only_mmaps<Vec, kCh>(wp, wn), tapa::read_only_mmaps<Vec, kCh>(wq, wn),
                                tapa::write_only_mmap<FVec>(reinterpret_cast<FVec*>(kv.data(here())), out_vecs));
         }
@@ -129,7 +145,7 @@ private:
                  const EngramTable16& t, EngramKV& kv) {
         auto x = fpga::XrtKernel::get(bit, "engram_fpga_top");
         const int16_t* tab = t.data(here());
-        constexpr int a_tok = 6, a_tab = a_tok + 1, a_w = a_tab + kCh, a_out = a_w + 2 * kCh;
+        constexpr int a_load = 6, a_tok = 7, a_tab = a_tok + 1, a_w = a_tab + kCh, a_out = a_w + 2 * kCh;
         if (weight_bo_.empty()) {
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + h, weights_[h].size() * 2));
             for (int h = 0; h < kCh; ++h) weight_bo_.push_back(x->buffer(a_w + kCh + h, weights_b_[h].size() * 2));
@@ -149,31 +165,99 @@ private:
             }
             version_ = t.version();
         }
-        const size_t out_bytes = static_cast<size_t>(n_out) * k::KV_PROJ_ROWS * sizeof(float);
-        if (run_tokens_ != tokens.size() || run_out_ != n_out || run_version_ != version_) {
-            tok_ = x->mapped_buffer(a_tok, tokens.size() * sizeof(int));
-            out_ = x->buffer(a_out, std::max<size_t>(out_bytes, 64));
+        constexpr size_t P = k::TOK_PAR;
+        constexpr size_t row = static_cast<size_t>(k::KV_PROJ_ROWS) * sizeof(float);
+        const size_t S = static_cast<size_t>(n_out);
+        auto* p2p = fpga::as_p2p(kv.field(0).replicas[static_cast<size_t>(Location::DF)].get());
+        // Chunks: the kernel runs on windows of tokens, each but the first with the P tokens before
+        // it as hash history (hashes look two tokens back; its first P outputs are dropped), and
+        // chunk c's projections move to the host while chunk c + 1 runs. A P2P output (the GPU
+        // reads FPGA HBM in place) is one window.
+        const size_t C = p2p ? S : chunk_tokens(S);
+        if (run_tokens_ != tokens.size() || run_out_ != n_out || run_version_ != version_ || run_chunk_ != C) {
+            chunks_.clear();
+            size_t tok_total = 0, out_total = 0;
+            for (size_t c0 = 0; c0 < S; c0 += C) {
+                Chunk c;
+                c.first = c0;
+                c.count = std::min(C, S - c0);
+                c.win0 = c0 == 0 ? 0 : c0 - P;
+                c.win = (c0 + c.count - c.win0 + P - 1) / P * P;
+                c.tok_off = tok_total;
+                tok_total += (c.win * sizeof(int) + 4095) / 4096 * 4096;  // sub-buffers on page boundaries
+                c.out_off = out_total;
+                out_total += ((c0 + c.count - c.win0) * row + 4095) / 4096 * 4096;
+                chunks_.push_back(c);
+            }
+            tok_ = x->mapped_buffer(a_tok, tok_total);
+            // a bank no other port uses (tables HBM[0..7], weights HBM[8..23], tokens HBM[24]):
+            // the default, HBM[0], is table reader 0's bank
+            out_ = x->buffer_in_bank("HBM[25]", std::max<size_t>(out_total, 64));
+            tok_host_.assign(tok_total / sizeof(int), 0);
+            for (Chunk& c : chunks_) {
+                c.tok_bo = xrt::bo(tok_.bo, c.win * sizeof(int), c.tok_off);
+                c.out_bo = xrt::bo(out_, (c.first + c.count - c.win0) * row, c.out_off);
+            }
             run_ = fpga::XrtRun(x);
-            run_.set_arg(0, static_cast<int>(tokens.size()));
-            run_.set_arg(1, n_out);
             run_.set_arg(2, static_cast<int>(hash_->pad_id()));
             for (int i = 0; i < 3; ++i) run_.set_arg(3 + i, hash_->mult(i));
-            run_.set_arg(a_tok, tok_.bo);
             for (int h = 0; h < kCh; ++h) run_.set_arg(a_tab + h, tables_[h]);
             for (int h = 0; h < 2 * kCh; ++h) run_.set_arg(a_w + h, weight_bo_[h]);
             run_tokens_ = tokens.size();
             run_out_ = n_out;
             run_version_ = version_;
+            run_chunk_ = C;
         }
-        tok_.write(tokens.data(), tokens.size() * sizeof(int));
-        // The output port reaches every bank: kv's P2P DF buffer (which the GPU reads
-        // peer to peer) takes the projections in place; otherwise a resident buffer.
-        auto* p2p = fpga::as_p2p(kv.field(0).replicas[static_cast<size_t>(Location::DF)].get());
-        run_.set_arg(a_out, p2p ? p2p->bo() : out_);
-        run_.start();
-        run_.wait();
-        if (!p2p) fpga::XrtKernel::download(out_, kv.data(here()), out_bytes);
+        for (const Chunk& c : chunks_)
+            std::copy(tokens.begin() + static_cast<long>(c.win0), tokens.begin() + static_cast<long>(c.win0 + c.win),
+                      tok_host_.begin() + static_cast<long>(c.tok_off / sizeof(int)));
+        tok_.write(tok_host_.data(), tok_host_.size() * sizeof(int));
+        Resident& r = resident();
+        static const bool keep = [] {
+            const char* e = std::getenv("HETEROLLM_ENGRAM_RESIDENT");
+            return !(e && std::string(e) == "0");
+        }();
+        const bool load = !(keep && r.owner == this && r.bitstream == bit && r.kernel == x.get());
+        r = {};  // a run that fails leaves the URAMs undefined
+        char* dst = reinterpret_cast<char*>(kv.data(here()));
+        auto fetch = [&](const Chunk& c) {  // the chunk's valid rows into kv
+            fpga::XrtKernel::download(out_, dst + c.first * row, c.count * row, c.out_off + (c.first - c.win0) * row);
+        };
+        for (size_t i = 0; i < chunks_.size(); ++i) {
+            const Chunk& c = chunks_[i];
+            run_.set_arg(0, static_cast<int>(c.win));
+            run_.set_arg(1, static_cast<int>(c.first + c.count - c.win0));
+            run_.set_arg(a_load, load && i == 0 ? 1 : 0);
+            run_.set_arg(a_tok, c.tok_bo);
+            // The output port reaches every bank: kv's P2P DF buffer (which the GPU reads
+            // peer to peer) takes the projections in place; otherwise a resident buffer.
+            run_.set_arg(a_out, p2p ? p2p->bo() : c.out_bo);
+            run_.start();
+            if (i > 0 && !p2p) fetch(chunks_[i - 1]);  // overlaps the run of chunk i
+            run_.wait();
+        }
+        r = {this, bit, x.get()};
+        if (!p2p) fetch(chunks_.back());
     }
+
+    /// Tokens per kernel window (a multiple of TOK_PAR): HETEROLLM_ENGRAM_CHUNK, or one window
+    /// up to 64 tokens and about 8 from there (each extra window costs a launch and TOK_PAR
+    /// tokens of history; each hides a window's 20 KB per token of output transfer).
+    static size_t chunk_tokens(size_t S) {
+        constexpr size_t P = k::TOK_PAR;
+        static const long env = [] {
+            const char* e = std::getenv("HETEROLLM_ENGRAM_CHUNK");
+            return e ? std::atol(e) : -1L;
+        }();
+        size_t c = env > 0 ? static_cast<size_t>(env) : env == 0 || S < 64 ? S : std::max<size_t>(32, (S + 7) / 8);
+        c = std::max(P, (c + P - 1) / P * P);
+        return std::min(c, (S + P - 1) / P * P);
+    }
+
+    struct Chunk {
+        size_t first = 0, count = 0, win0 = 0, win = 0, tok_off = 0, out_off = 0;
+        xrt::bo tok_bo, out_bo;
+    };
 
     std::shared_ptr<MultXorHash> hash_;
     std::shared_ptr<GatherProject> proj_;
@@ -182,6 +266,9 @@ private:
     xrt::bo out_;
     fpga::XrtKernel::Mapped tok_;
     fpga::XrtRun run_;
+    std::vector<Chunk> chunks_;
+    std::vector<int> tok_host_;
+    size_t run_chunk_ = 0;
     size_t run_tokens_ = 0;
     int run_out_ = -1;
     uint64_t version_ = ~0ull, run_version_ = ~0ull, cosim_version_ = ~0ull;

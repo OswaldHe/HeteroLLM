@@ -160,6 +160,7 @@ private:
     void run_xrt(const std::string& bit, HalfWeights& w, int N, int base, float xs, float ws, float wshift,
                  const TokenBatch& x, const RouterTable& r, const std::vector<float>& bias_dq, std::vector<FVec>& yv) {
         auto kx = fpga::XrtKernel::get(bit, "moe_fpga_top");
+        fpga::XrtPhases ph("moe");
         if (w.bo.empty()) {  // resident experts stay in HBM until the bank changes
             for (int m = 0; m < HalfWeights::kMats; ++m) {
                 const size_t bytes = w.vecs[m] / k::LOCAL_EXPERTS * w.n_local * sizeof(Vec);
@@ -169,6 +170,7 @@ private:
                 }
             }
         }
+        ph.mark("weights");
         auto xb = kx->buffer(5, static_cast<size_t>(N) * k::HIDDEN * 2);
         fpga::XrtKernel::upload(xb, x.field_data<int16_t>(1, here()), static_cast<size_t>(N) * k::HIDDEN * 2);
         if (!gate_bo_ || gate_version_ != r.version()) {
@@ -179,6 +181,7 @@ private:
         auto bd = kx->buffer(7, bias_dq.size() * sizeof(float));
         fpga::XrtKernel::upload(bd, bias_dq.data(), bias_dq.size() * sizeof(float));
         auto yb = kx->buffer(32, yv.size() * sizeof(FVec));
+        ph.mark("setup");
         fpga::XrtRun run(kx);
         run.set_arg(0, N);
         run.set_arg(1, base);
@@ -192,7 +195,9 @@ private:
         run.set_arg(32, yb);
         run.start();
         run.wait();
+        ph.mark("run");
         fpga::XrtKernel::download(yb, yv.data(), yv.size() * sizeof(FVec));
+        ph.mark("y");
     }
 
     HalfWeights half_[2];

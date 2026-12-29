@@ -19,6 +19,7 @@ import json
 import os
 import statistics
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 import heterollm as hl  # noqa: E402
@@ -62,8 +63,16 @@ def _compare(ref, got):
             err = float("inf")
             break
         if x.size:
-            scale = float(np.max(np.abs(x.astype(np.float64)))) or 1.0
-            err = max(err, float(np.max(np.abs(x.astype(np.float64) - y.astype(np.float64)))) / scale)
+            xf, yf = x.astype(np.float64), y.astype(np.float64)
+            fin = np.isfinite(xf)
+            scale = float(np.max(np.abs(xf[fin]), initial=0.0)) or 1.0
+            with np.errstate(invalid="ignore"):
+                diff = np.abs(xf - yf)
+            diff[(xf == yf) | (np.isnan(xf) & np.isnan(yf))] = 0.0
+            # NaN where the reference has a value (e.g. a poisoned output buffer the kernel never
+            # wrote) is an infinite error: max() with a NaN keeps its other argument
+            m = float(np.max(diff))
+            err = max(err, m / scale if np.isfinite(m) else float("inf"))
     res["output_rel_err"] = err
     return res
 
@@ -89,6 +98,10 @@ def main():
     ap.add_argument("--repeat", type=int, default=10)
     ap.add_argument("--warmup", type=int, default=1,
                     help="untimed warm-up rounds (0 for RTL co-simulation: nothing to warm, each call is minutes)")
+    ap.add_argument("--warmup-seconds", type=float, default=0.25,
+                    help="then forward() back to back for this long right before the timed runs (with --warmup > 0): "
+                         "the host's cores ramp their clocks over tens of ms (schedutil), and a small FPGA transfer "
+                         "takes ~25-35 us instead of ~14 until they have, as in continuous decoding they would")
     ap.add_argument("--memory-repeat", type=int, default=None,
                     help="timed read_memory() runs (default: --repeat); 1 for slow host-side index builds")
     ap.add_argument("--energy", type=float, default=0.0,
@@ -164,6 +177,11 @@ def main():
                     # settle: DF wrappers pack the new memory version outside the timed forward
                     # (an RTL co-simulated kernel is simulated once here; repeats reuse it)
                     m.forward()
+                if i == args.warmup and args.warmup > 0 and args.warmup_seconds > 0:
+                    # steady state, right before the first timed forward (no host work in between)
+                    end = time.perf_counter() + args.warmup_seconds
+                    while time.perf_counter() < end:
+                        m.forward()
                 out = m.forward()
                 stats.append(m.last_stats)
                 if i < args.warmup:

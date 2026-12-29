@@ -222,6 +222,30 @@ locations and migrates persistent data. Devices are reached only through
 `UnifiedRuntime` handlers, so the hardware milestones can install HIP (dense),
 XRT (DF) and P2P comm handlers without changing pipelines.
 
+**Token streams** (`runtime/stream.h`). `run_stream(arrivals, policy, ops)`
+processes queries that arrive over time (decode tokens of independent requests)
+in groups as they come. A pipeline splits into front stages
+(ComputeRel+Retrieval, on the DF or dense unit) and a back stage (ApplyMem, on
+the dense unit). Three policies:
+- `DENSE_ONLY`: continuous batching on the dense unit.
+- `STATIC`: per group, the faster front by the latency model, one unit at a time.
+- `DYNAMIC`: a DF worker thread runs the front stages of arrived queries while
+  a dense worker runs the back stage of groups routed earlier. When the DF unit
+  is busy and the model says the dense unit finishes sooner, the dense worker
+  routes queries itself.
+
+With `reuse`, the dense worker builds each back group by shared keys
+(`StreamOps::keys`, for MoE the resident experts a token selected): first the
+oldest routed query and the queries sharing its keys, then the keys most pooled
+queries share. A dense worker with nothing routed may also take the whole
+arrived backlog while the DF unit is busy. `StreamOps` binds the scheduler to
+stages and data. `lib::moe::TokenStream` does this for MoE. Its GPU FFN can be
+`ExpertFFN(grouped = true)` (`ffn="grouped"`), which reads each resident
+expert's weights once per call for every token that selected it. Its outputs
+are bitwise those of the per-pair kernel. `tools/hl_stream.cpp` (`make stream`) calibrates the latency
+models on the installed devices, times each policy for burst or Poisson
+arrivals, and checks every policy against one full dense batch.
+
 ## Hardware backends
 
 ```bash
@@ -346,12 +370,17 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   calibrates its own per-token model. `--check` compares every sweep point
   with the functional definitions on the host. A plan with DF stages is also
   compared with the same plan with those stages on the host, on the same
-  inputs, and that comparison decides the check.
+  inputs, and that comparison decides the check. Before the timed runs, every
+  plan runs back to back for `--warmup-seconds` (0.25 s), so latencies are
+  those of continuous decoding: the host's cores ramp their clocks over tens of
+  milliseconds, and until they have, each small host-FPGA DMA takes 25-35 us
+  instead of about 14 us.
   `tools/onboard_profile.sbatch` runs the board tests and then the GPU-only
   and GPU-FPGA profiles of every workload on an MI210 + U55C node:
   - `ONLY="dsa_int8 hmt"` profiles only those workloads;
   - `SKIP_TESTS=1` skips the tests;
-  - `TESTS="pattern;..."` runs only some test groups.
+  - `TESTS="pattern;..."` runs only some test groups;
+  - `OUT=<dir>` writes the profiles to another directory (comparisons).
 
   `tools/board_diag.sh` prints the wrappers' phase times.
 - **Measured energy.** `profile_pipeline.py --energy SECONDS` runs each plan
@@ -372,6 +401,10 @@ make HIP=1 TAPA=1 PYTHON=$(which python)   # objects in build-hip-tapa/; HIP=1 o
   speedup / energy reduction over GPU-only, and over the manual GPU-FPGA
   deployment where its kernels are profiled (`*_manual`, `lserve_maxdot`,
   `bm25_manual`), i.e. the paper's Table III and Figs. 8-9. Rows marked `measured` use only profiled kernels.
+  With P2P disabled on the card (`p2p.mi210_u55c.json`: not direct), FPGA stages profiled on the
+  board already include their DMA between FPGA HBM and host memory, so the report prices the
+  plan's GPU<->FPGA transfers as host copies (25 GB/s plus 5 us each, fitted to the board's
+  end-to-end forward times) instead of with the P2P curve.
   `--allow-modeled` adds projected rows for kernels that are not profiled yet;
   their DF latencies stay uncalibrated until FPGA kernels are measured. A fused
   stage without its own profile is costed as the sum of its profiled parts,

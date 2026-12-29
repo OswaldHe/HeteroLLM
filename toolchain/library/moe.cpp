@@ -5,7 +5,11 @@
  */
 #include "moe.h"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <initializer_list>
+#include <typeindex>
 
 namespace heterollm {
 namespace lib {
@@ -198,7 +202,219 @@ struct Dims {
     }
 };
 
+/// Run stage s on the objects given, in the order of its inputs and outputs.
+void run_stage(BaseStage& s, std::initializer_list<DataBase*> ins, std::initializer_list<DataBase*> outs) {
+    auto pick = [](const std::vector<SlotSpec>& specs, std::initializer_list<DataBase*> objs) {
+        std::vector<DataBase*> v;
+        for (const auto& sp : specs)
+            for (DataBase* d : objs)
+                if (std::type_index(typeid(*d)) == sp.type) {
+                    v.push_back(d);
+                    break;
+                }
+        return v;
+    };
+    s.execute_erased(pick(s.input_specs(), ins), pick(s.output_specs(), outs));
+}
+
+/// HETEROLLM_STREAM_VERBOSE: per-call phase times of the token stream on stderr.
+struct StreamPhases {
+    explicit StreamPhases(const char* what) : what_(what), on_(std::getenv("HETEROLLM_STREAM_VERBOSE") != nullptr) {
+        t_ = t0_ = std::chrono::steady_clock::now();
+    }
+    void mark(const char* phase) {
+        if (!on_) return;
+        const auto t = std::chrono::steady_clock::now();
+        text_ += std::string(" ") + phase + " " + std::to_string(std::chrono::duration<double, std::micro>(t - t_).count());
+        t_ = t;
+    }
+    ~StreamPhases() {
+        if (on_)
+            std::fprintf(stderr, "stream %s:%s total %.1f us\n", what_, text_.c_str(),
+                         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0_).count());
+    }
+    const char* what_;
+    bool on_;
+    std::chrono::steady_clock::time_point t0_, t_;
+    std::string text_;
+};
+
 }  // namespace
+
+TokenStream::TokenStream(const TokenBatch& tokens, RouterTable& table, ExpertBank& bank, std::shared_ptr<BaseStage> router_df,
+                         std::shared_ptr<BaseStage> router_dense, std::shared_ptr<BaseStage> ffn)
+    : N_(tokens.tokens()), H_(tokens.dim(1)), x_(tokens.field_to_vector<int16_t>(1)),
+      x_scale_(tokens.field_to_vector<float>(2).at(0)), table_(table), bank_(bank), router_df_(std::move(router_df)),
+      router_dense_(std::move(router_dense)), ffn_(std::move(ffn)), back_ffn_(ffn_) {
+    if (router_df_) router_df_->set_device(Location::DF);
+    if (router_dense_) router_dense_->set_device(Location::DENSE);
+    ffn_->set_device(Location::DENSE);
+    resident_.assign(bank.experts(), 0);
+    for (int32_t e : bank.field_to_vector<int32_t>(3)) resident_.at(static_cast<size_t>(e)) = 1;
+}
+
+void TokenStream::set_dense_ffn(std::shared_ptr<BaseStage> ffn) {
+    ffn_ = std::move(ffn);
+    ffn_->set_device(Location::DENSE);
+}
+
+void TokenStream::set_back_ffn(std::shared_ptr<BaseStage> ffn) {
+    back_ffn_ = std::move(ffn);
+    back_ffn_->set_device(Location::DENSE);
+}
+
+std::shared_ptr<TokenBatch> TokenStream::rows_(const std::vector<size_t>& q, Location l) {
+    std::shared_ptr<TokenBatch> x;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        auto& free = pool_[{static_cast<int>(l), q.size()}];
+        if (!free.empty()) {
+            x = std::move(free.back());
+            free.pop_back();
+        }
+    }
+    if (!x) {
+        x = std::make_shared<TokenBatch>();
+        x->assign(std::vector<float>{}, {q.size(), 0}, l);  // the float hidden states: read by neither the router nor the FFNs
+        x->assign_field<int16_t>(1, std::vector<int16_t>(q.size() * H_), {q.size(), H_}, l);
+        x->assign_field<float>(2, std::vector<float>{x_scale_}, {1}, l);
+    }
+    // contiguous runs of rows straight from the host copy into the reused buffer
+    std::vector<int16_t> xi(q.size() * H_);
+    for (size_t i = 0; i < q.size(); ++i) std::copy_n(x_.begin() + static_cast<long>(q[i] * H_), H_, xi.begin() + static_cast<long>(i * H_));
+    x->set_field_from_host(1, xi.data(), dtype_of<int16_t>(), {q.size(), H_}, l);
+    return x;
+}
+
+void TokenStream::release_(std::shared_ptr<TokenBatch> x, Location l) {
+    std::lock_guard<std::mutex> g(mu_);
+    pool_[{static_cast<int>(l), x->tokens()}].push_back(std::move(x));
+}
+
+void TokenStream::front_df_(const std::vector<size_t>& q) {
+    StreamPhases ph("front_df");
+    auto x = rows_(q, Location::DF);
+    auto sel = std::make_shared<ExpertSel>();
+    ph.mark("rows");
+    run_stage(*router_df_, {&table_, x.get()}, {sel.get()});
+    ph.mark("router");
+    release_(std::move(x), Location::DF);
+    const size_t k = sel->dim(1);
+    std::vector<int32_t> ids(q.size() * k);
+    std::vector<float> w(q.size() * k);
+    sel->read_field_to_host(0, ids.data());
+    sel->read_field_to_host(1, w.data());
+    std::lock_guard<std::mutex> g(mu_);
+    if (k_ != k) {
+        k_ = k;
+        ids_.assign(N_ * k, -1);
+        w_.assign(N_ * k, 0.0f);
+    }
+    for (size_t i = 0; i < q.size(); ++i) {
+        std::copy_n(ids.begin() + static_cast<long>(i * k), k, ids_.begin() + static_cast<long>(q[i] * k));
+        std::copy_n(w.begin() + static_cast<long>(i * k), k, w_.begin() + static_cast<long>(q[i] * k));
+    }
+}
+
+std::vector<int> TokenStream::keys_(size_t q) const {
+    std::vector<int> ks;
+    for (size_t j = 0; j < k_; ++j) {
+        const int32_t e = ids_[q * k_ + j];
+        if (e >= 0 && resident_.at(static_cast<size_t>(e))) ks.push_back(e);
+    }
+    return ks;
+}
+
+void TokenStream::back_(const std::vector<size_t>& q) {
+    StreamPhases ph("back");
+    std::vector<int32_t> ids(q.size() * k_);
+    std::vector<float> w(q.size() * k_);
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        for (size_t i = 0; i < q.size(); ++i) {
+            std::copy_n(ids_.begin() + static_cast<long>(q[i] * k_), k_, ids.begin() + static_cast<long>(i * k_));
+            std::copy_n(w_.begin() + static_cast<long>(q[i] * k_), k_, w.begin() + static_cast<long>(i * k_));
+        }
+    }
+    ph.mark("gather");
+    auto x = rows_(q, Location::DENSE);
+    ph.mark("rows");
+    auto sel = std::make_shared<ExpertSel>();
+    sel->assign(ids, {q.size(), k_}, Location::DENSE);
+    sel->assign_field<float>(1, w, {q.size(), k_}, Location::DENSE);
+    ph.mark("sel");
+    auto out = std::make_shared<MoEOutput>();
+    run_stage(*back_ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    ph.mark("ffn");
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        done_.push_back({q, sel, out});
+    }
+    release_(std::move(x), Location::DENSE);
+    ph.mark("free");
+}
+
+void TokenStream::dense_(const std::vector<size_t>& q) {
+    auto x = rows_(q, Location::DENSE);
+    auto sel = std::make_shared<ExpertSel>();
+    run_stage(*router_dense_, {&table_, x.get()}, {sel.get()});
+    auto out = std::make_shared<MoEOutput>();
+    run_stage(*ffn_, {&bank_, sel.get(), x.get()}, {out.get()});
+    release_(std::move(x), Location::DENSE);
+    std::lock_guard<std::mutex> g(mu_);
+    done_.push_back({q, sel, out});
+}
+
+runtime::StreamOps TokenStream::ops() {
+    runtime::StreamOps o;
+    if (router_df_) o.front_df = [this](const std::vector<size_t>& q) { front_df_(q); };
+    o.back = [this](const std::vector<size_t>& q) { back_(q); };
+    if (router_dense_) o.dense = [this](const std::vector<size_t>& q) { dense_(q); };
+    o.keys = [this](size_t q) { return keys_(q); };
+    return o;
+}
+
+void TokenStream::clear() {
+    std::lock_guard<std::mutex> g(mu_);
+    std::fill(ids_.begin(), ids_.end(), -1);
+    std::fill(w_.begin(), w_.end(), 0.0f);
+    done_.clear();
+}
+
+std::vector<float> TokenStream::outputs() const {
+    std::vector<float> y(N_ * H_, 0.0f);
+    for (const Done& d : done_) {
+        std::vector<float> rows(d.q.size() * H_);
+        d.out->read_field_to_host(0, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * H_), H_, y.begin() + static_cast<long>(d.q[i] * H_));
+    }
+    return y;
+}
+
+std::vector<int32_t> TokenStream::expert_ids() const {
+    size_t k = done_.empty() ? 0 : done_.front().sel->dim(1);
+    std::vector<int32_t> ids(N_ * k, -1);
+    for (const Done& d : done_) {
+        std::vector<int32_t> rows(d.q.size() * k);
+        d.sel->read_field_to_host(0, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * k), k, ids.begin() + static_cast<long>(d.q[i] * k));
+    }
+    return ids;
+}
+
+std::vector<float> TokenStream::expert_weights() const {
+    size_t k = done_.empty() ? 0 : done_.front().sel->dim(1);
+    std::vector<float> w(N_ * k, 0.0f);
+    for (const Done& d : done_) {
+        std::vector<float> rows(d.q.size() * k);
+        d.sel->read_field_to_host(1, rows.data());
+        for (size_t i = 0; i < d.q.size(); ++i)
+            std::copy_n(rows.begin() + static_cast<long>(i * k), k, w.begin() + static_cast<long>(d.q[i] * k));
+    }
+    return w;
+}
 
 void register_pipeline() {
     runtime::PipelineEntry e;
@@ -211,14 +427,27 @@ void register_pipeline() {
         auto quant = std::make_shared<RouterQuantizer>();
         auto score = std::make_shared<RouterScoring>();
         auto topk = std::make_shared<GroupedTopK>(d.k, d.groups, static_cast<float>(p.get("route_scale", 2.5)));
-        auto ffn = std::make_shared<ExpertFFN>();
-        // indexer = "separate" | "fused" (router + top-k) | "fpga" (router + top-k + FFNs on the U55C)
+        // ffn = "pairs" (weights read per (token, expert) pair) | "grouped" (per expert and call)
+        // | "split" (grouped, with the experts the U55C finishes sooner on it: FpgaGroupedFFN)
+        const std::string fm = p.gets("ffn", "pairs");
+        if (fm != "pairs" && fm != "grouped" && fm != "split") throw FormatError("moe: unknown ffn '" + fm + "'");
+        auto ffn = std::make_shared<ExpertFFN>(fm != "pairs");
+        if (fm == "split") {
+#if defined(HETEROLLM_WITH_TAPA) && defined(HETEROLLM_WITH_HIP)
+            ffn->set_fpga(std::make_shared<FpgaGroupedFFN>());
+#else
+            throw NotImplementedError("moe: ffn=split needs a build with HIP=1 TAPA=1");
+#endif
+        }
+        // indexer = "separate" | "fused" (router + top-k) | "fpga_router" (router + top-k on the
+        // U55C, FFNs on the GPU) | "fpga" (router + top-k + FFNs on the U55C)
         const std::string indexer = p.gets("indexer", "separate");
-        if (indexer == "fpga") {
+        if (indexer == "fpga" || indexer == "fpga_router") {
 #ifdef HETEROLLM_WITH_TAPA
+            if (indexer == "fpga_router") return compose_pipe(quant, make_fpga_moe_router(score, topk), ffn);
             return compose_pipe(quant, make_fpga_moe(score, topk, ffn));
 #else
-            throw NotImplementedError("moe: indexer=fpga needs a build with TAPA=1");
+            throw NotImplementedError("moe: indexer=" + indexer + " needs a build with TAPA=1");
 #endif
         }
         if (indexer == "fused") return compose_pipe(quant, fuse(score, topk, "compute_rel+retrieval"), ffn);
@@ -244,8 +473,20 @@ void register_pipeline() {
         b.assign_field<float>(5, bias, {d.E});
         const float ws = 1.0f / 32767.0f;
         b.assign_field<float>(6, std::vector<float>{ws, 0.0f, ws, 0.0f, ws, 0.0f}, {6});
-        // The prologue's global int16 quantization of the hidden states.
+        // The prologue's global int16 quantization of the hidden states. requests = n, locality = a:
+        // token t belongs to request t % n, and its hidden state mixes the request's topic vector
+        // (weight sqrt(a)) with its own noise (sqrt(1 - a)), so tokens of a request share experts
+        // (a = 0.7: 2.9 of 8 against 0.4 across requests, as routed here).
         auto x = random_floats(N * d.H, seed + 5);
+        const size_t nreq = static_cast<size_t>(std::max<int64_t>(0, params.geti("requests", 0)));
+        const float loc = static_cast<float>(params.get("locality", 0.0));
+        if (nreq > 0 && loc > 0.0f) {
+            if (loc > 1.0f) throw FormatError("moe: locality must be in [0, 1]");
+            const auto topic = random_floats(nreq * d.H, seed + 6);
+            const float wt = std::sqrt(loc), wn = std::sqrt(1.0f - loc);
+            for (size_t t = 0; t < N; ++t)
+                for (size_t i = 0; i < d.H; ++i) x[t * d.H + i] = wt * topic[(t % nreq) * d.H + i] + wn * x[t * d.H + i];
+        }
         float mx = 0.0f;
         for (float v : x) mx = std::max(mx, std::fabs(v));
         const float xs = mx > 0.0f ? mx / 32767.0f : 1.0f, inv = 1.0f / xs;

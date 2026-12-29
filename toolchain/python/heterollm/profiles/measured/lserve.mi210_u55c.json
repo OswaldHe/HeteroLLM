@@ -14,7 +14,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 2.8709999999999998e-05
+   "seconds": 3.1219e-05
   },
   {
    "stage": "prepare_mem",
@@ -22,7 +22,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 4.963e-05
+   "seconds": 4.874e-05
   },
   {
    "stage": "prepare_mem",
@@ -30,7 +30,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.000142769
+   "seconds": 0.000141839
   },
   {
    "stage": "prepare_mem",
@@ -38,7 +38,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 0.0006310059999999999
+   "seconds": 0.000610537
   },
   {
    "stage": "apply_mem",
@@ -46,7 +46,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 0.0006227909999999999
+   "seconds": 0.0006224215
   },
   {
    "stage": "apply_mem",
@@ -54,7 +54,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 0.0006219059999999999
+   "seconds": 0.0006235864999999999
   },
   {
    "stage": "apply_mem",
@@ -62,7 +62,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.0006356955
+   "seconds": 0.0006199465
   },
   {
    "stage": "apply_mem",
@@ -70,7 +70,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 0.0006279765
+   "seconds": 0.0006177664999999999
   },
   {
    "stage": "compute_rel",
@@ -78,7 +78,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 1.6994999999999996e-05
+   "seconds": 1.661e-05
   },
   {
    "stage": "compute_rel",
@@ -86,7 +86,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 1.97845e-05
+   "seconds": 1.91e-05
   },
   {
    "stage": "compute_rel",
@@ -94,7 +94,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 2.9229500000000002e-05
+   "seconds": 2.8735e-05
   },
   {
    "stage": "compute_rel",
@@ -102,7 +102,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 6.986449999999999e-05
+   "seconds": 6.9174e-05
   },
   {
    "stage": "retrieval",
@@ -110,7 +110,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 2.89845e-05
+   "seconds": 2.5969999999999997e-05
   },
   {
    "stage": "retrieval",
@@ -118,7 +118,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 4.66445e-05
+   "seconds": 3.4844999999999996e-05
   },
   {
    "stage": "retrieval",
@@ -126,7 +126,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 4.5579e-05
+   "seconds": 4.5234999999999996e-05
   },
   {
    "stage": "retrieval",
@@ -134,7 +134,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 6.52745e-05
+   "seconds": 6.366e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -142,7 +142,7 @@
    "env": {
     "seq_len": 16384
    },
-   "seconds": 6.20895e-05
+   "seconds": 3.756e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -150,7 +150,7 @@
    "env": {
     "seq_len": 65536
    },
-   "seconds": 7.0164e-05
+   "seconds": 4.4019999999999995e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -158,7 +158,7 @@
    "env": {
     "seq_len": 262144
    },
-   "seconds": 0.000102425
+   "seconds": 7.47995e-05
   },
   {
    "stage": "compute_rel+retrieval",
@@ -166,7 +166,7 @@
    "env": {
     "seq_len": 1048576
    },
-   "seconds": 0.0002310885
+   "seconds": 0.0001974635
   }
  ],
  "energy": [
@@ -180,18 +180,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0007038341496186436,
+   "forward_s": 0.0007039898935420637,
    "busy_s": {
-    "dense": 0.0006586904999999999
+    "dense": 0.0006601119999999998
    },
    "power_w": {
-    "dense": 58.43312101910828
+    "dense": 61.161458333333336
    },
    "idle_w": {
-    "dense": 44.41414141414141
+    "dense": 45.313131313131315
    },
    "energy_j": {
-    "dense": 0.04112722604204736
+    "dense": 0.0430570485409607
    }
   },
   {
@@ -204,18 +204,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0007178800892919217,
+   "forward_s": 0.000707116329668688,
    "busy_s": {
-    "dense": 0.0006938445000000001
+    "dense": 0.0006673159999999999
    },
    "power_w": {
-    "dense": 64.45801526717557
+    "dense": 65.41538461538461
    },
    "idle_w": {
-    "dense": 44.41414141414141
+    "dense": 45.313131313131315
    },
    "energy_j": {
-    "dense": 0.04627312575558005
+    "dense": 0.04625628667309632
    }
   },
   {
@@ -228,18 +228,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.000740003220653455,
+   "forward_s": 0.000729991720588266,
    "busy_s": {
-    "dense": 0.0006986595
+    "dense": 0.0006986315
    },
    "power_w": {
-    "dense": 65.0952380952381
+    "dense": 67.54248366013071
    },
    "idle_w": {
-    "dense": 44.41414141414141
+    "dense": 45.313131313131315
    },
    "energy_j": {
-    "dense": 0.04817068583967967
+    "dense": 0.04930545385986366
    }
   },
   {
@@ -252,18 +252,18 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_s": 0.0008050042110902114,
+   "forward_s": 0.0007952446328018704,
    "busy_s": {
-    "dense": 0.0007665894999999999
+    "dense": 0.0007495754999999999
    },
    "power_w": {
-    "dense": 73.06896551724138
+    "dense": 77.00763358778626
    },
    "idle_w": {
-    "dense": 44.41414141414141
+    "dense": 45.313131313131315
    },
    "energy_j": {
-    "dense": 0.058820824941384756
+    "dense": 0.06123990729546007
    }
   },
   {
@@ -275,22 +275,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0007484676761062287,
+   "forward_s": 0.0007299428966480994,
    "busy_s": {
-    "dense": 0.0006227909999999999,
-    "df": 6.20895e-05
+    "dense": 0.0006224215,
+    "df": 3.756e-05
    },
    "power_w": {
-    "dense": 58.041666666666664,
-    "df": 25.082242
+    "dense": 59.03846153846154,
+    "df": 25.919296
    },
    "idle_w": {
-    "dense": 45.12690355329949,
-    "df": 28.859392
+    "dense": 45.83756345177665,
+    "df": 29.842048
    },
    "energy_j": {
-    "dense": 0.043442311367332356,
-    "df": 0.018773247381274047
+    "dense": 0.043094705629032025,
+    "df": 0.018919606001319495
    }
   },
   {
@@ -302,22 +302,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0007436370545918435,
+   "forward_s": 0.000723879500587493,
    "busy_s": {
-    "dense": 0.0006219059999999999,
-    "df": 7.0164e-05
+    "dense": 0.0006235864999999999,
+    "df": 4.4019999999999995e-05
    },
    "power_w": {
-    "dense": 62.84137931034483,
-    "df": 25.296121263157897
+    "dense": 63.553030303030305,
+    "df": 26.134036363636366
    },
    "idle_w": {
-    "dense": 45.12690355329949,
-    "df": 28.859392
+    "dense": 45.83756345177665,
+    "df": 29.842048
    },
    "energy_j": {
-    "dense": 0.04673117821683364,
-    "df": 0.018811133108732843
+    "dense": 0.04600473583657939,
+    "df": 0.018917893191244473
    }
   },
   {
@@ -329,22 +329,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0007778954596995297,
+   "forward_s": 0.0007564493287326528,
    "busy_s": {
-    "dense": 0.0006356955,
-    "df": 0.000102425
+    "dense": 0.0006199465,
+    "df": 7.47995e-05
    },
    "power_w": {
-    "dense": 60.65942028985507,
-    "df": 25.855955809523806
+    "dense": 62.00714285714286,
+    "df": 26.895939368421054
    },
    "idle_w": {
-    "dense": 45.12690355329949,
-    "df": 28.859392
+    "dense": 45.83756345177665,
+    "df": 29.842048
    },
    "energy_j": {
-    "dense": 0.04718668763148379,
-    "df": 0.020113230630420247
+    "dense": 0.046905261590915424,
+    "df": 0.020345415280876238
    }
   },
   {
@@ -356,22 +356,22 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_s": 0.0009032505621337547,
+   "forward_s": 0.000877646705691097,
    "busy_s": {
-    "dense": 0.0006279765,
-    "df": 0.0002310885
+    "dense": 0.0006177664999999999,
+    "df": 0.0001974635
    },
    "power_w": {
-    "dense": 58.20454545454545,
-    "df": 27.995014857142856
+    "dense": 59.843971631205676,
+    "df": 29.404676000000002
    },
    "idle_w": {
-    "dense": 45.12690355329949,
-    "df": 28.859392
+    "dense": 45.83756345177665,
+    "df": 29.842048
    },
    "energy_j": {
-    "dense": 0.052573288400557854,
-    "df": 0.025286512906657097
+    "dense": 0.05252186455759912,
+    "df": 0.025806917023314065
    }
   }
  ],
@@ -387,6 +387,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.204779743938948e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -400,6 +402,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.3794624662402426e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -413,6 +417,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.3938115500761644e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   },
   {
@@ -426,6 +432,8 @@
    },
    "ids_overlap": 1.0,
    "output_rel_err": 1.1072625827342647e-06,
+   "fpga_ids_overlap": 1.0,
+   "fpga_output_rel_err": 0.0,
    "ok": true
   }
  ],
@@ -440,7 +448,7 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_us": 668.7855
+   "forward_us": 664.8115
   },
   {
    "env": {
@@ -452,7 +460,7 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_us": 695.875
+   "forward_us": 671.681
   },
   {
    "env": {
@@ -464,7 +472,7 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_us": 703.52
+   "forward_us": 703.111
   },
   {
    "env": {
@@ -476,7 +484,7 @@
     "prepare_mem": "dense",
     "retrieval": "dense"
    },
-   "forward_us": 776.3444999999999
+   "forward_us": 758.8955
   },
   {
    "env": {
@@ -487,7 +495,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 704.8199999999999
+   "forward_us": 677.0809999999999
   },
   {
    "env": {
@@ -498,7 +506,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 718.7660000000001
+   "forward_us": 685.941
   },
   {
    "env": {
@@ -509,7 +517,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 758.9605
+   "forward_us": 712.021
   },
   {
    "env": {
@@ -520,7 +528,7 @@
     "compute_rel+retrieval": "df",
     "prepare_mem": "dense"
    },
-   "forward_us": 883.0645
+   "forward_us": 833.115
   }
  ]
 }
